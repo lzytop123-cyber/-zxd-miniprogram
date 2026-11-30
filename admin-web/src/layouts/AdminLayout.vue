@@ -90,11 +90,33 @@
             <span class="store-switch-label">本店</span>
             <span class="store-locked-name">{{ boundStoreName }}</span>
           </div>
-          <button class="search-btn" aria-label="快速跳转" @click="openSearch">
+          <button class="search-btn" aria-label="全局搜索" @click="openSearch">
             <el-icon><Search /></el-icon>
-            <span>快速跳转功能页面</span>
+            <span>搜学员 / 订单 / 券码 / 页面</span>
             <kbd>{{ macLike ? '⌘' : 'Ctrl' }} K</kbd>
           </button>
+          <el-dropdown trigger="click" @command="onQuickAction">
+            <button type="button" class="quick-act-btn">
+              <el-icon><Plus /></el-icon>
+              <span>快捷办理</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="canAccessPath('/reservations')" command="book">
+                  <el-icon><Calendar /></el-icon>代同学预约
+                </el-dropdown-item>
+                <el-dropdown-item v-if="canAccessPath('/period-cards')" command="issue_card">
+                  <el-icon><Ticket /></el-icon>手动发放期限卡
+                </el-dropdown-item>
+                <el-dropdown-item v-if="canAccessPath('/receipts')" command="receipt">
+                  <el-icon><Wallet /></el-icon>登记收款 / 对账
+                </el-dropdown-item>
+                <el-dropdown-item v-if="canAccessPath('/locks')" divided command="unlock_door">
+                  <el-icon><Key /></el-icon>远程开大门
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-popover placement="bottom-end" :width="isMobile ? 296 : 320" trigger="click" @show="loadNotifications(false)">
             <template #reference>
               <button class="icon-btn notify" aria-label="待办提醒"><el-icon><Bell /></el-icon><span v-if="notifyCount" class="notify-dot">{{ notifyCount }}</span></button>
@@ -154,37 +176,83 @@
       </button>
     </nav>
 
-    <!-- 搜索命令面板 -->
-    <el-dialog v-model="searchOpen" width="min(560px, 92vw)" :show-close="false" class="cmdk-dialog">
+    <!-- 全局万能搜索面板 -->
+    <el-dialog v-model="searchOpen" width="min(600px, 94vw)" :show-close="false" class="cmdk-dialog">
       <template #header>
         <div class="cmdk-input">
           <el-icon><Search /></el-icon>
-          <input v-model="searchQuery" placeholder="快速跳转功能页面..." autofocus />
+          <input v-model="searchQuery" placeholder="输入手机号 / 昵称 / 订单号 / 券码 / 页面名称..." autofocus />
           <kbd>ESC</kbd>
         </div>
       </template>
-      <div class="cmdk-list">
-        <div class="cmdk-group">页面</div>
-        <a v-for="r in filteredPages" :key="r.path" class="cmdk-row" @click="gotoRoute(r.path)">
-          <el-icon><component :is="r.icon || Grid" /></el-icon>
-          <div><b>{{ r.title }}</b><i>{{ r.group }}</i></div>
-          <el-icon class="row-chev"><ArrowRight /></el-icon>
-        </a>
-        <div v-if="!filteredPages.length" class="cmdk-empty">未找到匹配项</div>
+      <div class="cmdk-list" v-loading="globalSearching">
+        <template v-if="searchUsersRes.length">
+          <div class="cmdk-group">学员（点击打开工作台）</div>
+          <a v-for="u in searchUsersRes" :key="'u-' + u.id" class="cmdk-row" @click="pickGlobalUser(u)">
+            <el-icon><User /></el-icon>
+            <div>
+              <b>{{ u.nickname || '未命名' }} <span class="cmdk-sub">#{{ u.id }}</span></b>
+              <i>{{ u.phone || '未绑手机' }} · 余额 ¥{{ u.balance ?? 0 }}</i>
+            </div>
+            <el-icon class="row-chev"><ArrowRight /></el-icon>
+          </a>
+        </template>
+
+        <template v-if="searchOrdersRes.length">
+          <div class="cmdk-group">预约订单</div>
+          <a v-for="o in searchOrdersRes" :key="'o-' + o.id" class="cmdk-row" @click="pickGlobalOrder(o)">
+            <el-icon><Calendar /></el-icon>
+            <div>
+              <b>{{ o.user_nickname || '同学' }} · 座位 {{ o.seat_code || '-' }}</b>
+              <i>{{ o.order_no }} · {{ o.status_label || '' }}</i>
+            </div>
+            <el-icon class="row-chev"><ArrowRight /></el-icon>
+          </a>
+        </template>
+
+        <template v-if="searchExchangesRes.length">
+          <div class="cmdk-group">团购兑换记录</div>
+          <a v-for="ex in searchExchangesRes" :key="'e-' + ex.id" class="cmdk-row" @click="pickGlobalExchange(ex)">
+            <el-icon><Ticket /></el-icon>
+            <div>
+              <b>{{ ex.deal_name || '团购券' }} · {{ ex.user_nickname || '-' }}</b>
+              <i>券码 {{ ex.coupon_code }}</i>
+            </div>
+            <el-icon class="row-chev"><ArrowRight /></el-icon>
+          </a>
+        </template>
+
+        <template v-if="filteredPages.length">
+          <div class="cmdk-group">功能页面</div>
+          <a v-for="r in filteredPages" :key="r.path" class="cmdk-row" @click="gotoRoute(r.path)">
+            <el-icon><component :is="r.icon || Grid" /></el-icon>
+            <div><b>{{ r.title }}</b><i>{{ r.group }}</i></div>
+            <el-icon class="row-chev"><ArrowRight /></el-icon>
+          </a>
+        </template>
+
+        <div v-if="!globalSearching && !filteredPages.length && !searchUsersRes.length && !searchOrdersRes.length && !searchExchangesRes.length" class="cmdk-empty">
+          未找到匹配项
+        </div>
       </div>
     </el-dialog>
+
+    <!-- 全局 360° 学员工作台抽屉 -->
+    <UserWorkbenchDrawer />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown, ArrowRight, Bell, Calendar, Close, Cpu, Fold, Expand, Grid, HomeFilled, Key,
-  Menu, Monitor, Reading, Search, Setting, ShoppingBag, SwitchButton,
+  Menu, Monitor, Plus, Reading, Search, Setting, ShoppingBag, SwitchButton,
   Ticket, TrendCharts, User, Wallet, Warning,
 } from '@element-plus/icons-vue'
+import UserWorkbenchDrawer from '../components/UserWorkbenchDrawer.vue'
+import { openUserDrawer } from '../utils/userDrawer'
 import { adminSessionTick, canAccessPath, clearAdminSession, getAdminStoreName, isHqAdmin, setAdminPermissions } from '../utils/adminAuth'
 import { getWorkingStoreId, onWorkingStoreChange, setWorkingStoreId, workingStoreParams } from '../utils/workingStore'
 import { useIsMobile } from '../composables/useIsMobile'
@@ -233,57 +301,52 @@ const roleLabel = computed(() => {
   return name ? `店长 · ${name}` : '店长'
 })
 
-// ============ 菜单（top-level icon + subs） ============
+// ============ 菜单（日常高频平铺 + 配置与工具折叠） ============
 const allMenu = [
   { title: '数据总览', path: '/dashboard', icon: TrendCharts },
-  { title: '收款管理', path: '/receipts', icon: Wallet },
   { title: '实时占座', path: '/live-board', icon: Monitor },
+  { title: '预约订单', path: '/reservations', icon: Calendar },
+  { title: '期限卡', path: '/period-cards', icon: Ticket },
+  { title: '用户管理', path: '/users', icon: User },
+  { title: '收款管理', path: '/receipts', icon: Wallet },
   {
-    title: '首页 · 运营', icon: HomeFilled,
+    title: '门店 · 订座配置', icon: HomeFilled,
     children: [
-      { title: '首页活动', path: '/banners' },
-      { title: '消息公告', path: '/announcements' },
-      { title: '站内消息', path: '/notifications' },
-      { title: '联系店长', path: '/contact-setting' },
-      { title: '门店管理', path: '/stores' },
-      { title: '收款账户', path: '/pay-accounts' },
-      { title: '营业日历', path: '/store-calendar' },
-    ],
-  },
-  {
-    title: '订座 · 入座', icon: Calendar,
-    children: [
+      { title: '座位管理', path: '/seats' },
       { title: '价格管理', path: '/pricing' },
       { title: '预约规则', path: '/booking-setting' },
-      { title: '座位管理', path: '/seats' },
-      { title: '预约订单', path: '/reservations' },
+      { title: '营业日历', path: '/store-calendar' },
       { title: '蓝牙锁管理', path: '/locks' },
       { title: '开门记录', path: '/door-logs' },
+      { title: '门店管理', path: '/stores' },
+      { title: '收款账户', path: '/pay-accounts' },
     ],
   },
   {
-    title: '套餐 · 卡券', icon: Ticket,
+    title: '套餐 · 团购', icon: Ticket,
     children: [
-      { title: '套餐购买', path: '/card-purchase-orders' },
-      { title: '期限卡', path: '/period-cards' },
-      { title: '团购映射', path: '/deal-mappings' },
       { title: '兑换记录', path: '/exchange-records' },
+      { title: '团购映射', path: '/deal-mappings' },
+      { title: '套餐购买', path: '/card-purchase-orders' },
       { title: '兑换规则', path: '/exchange-setting' },
       { title: '优惠券', path: '/coupons' },
     ],
   },
   {
-    title: '用户 · 资产', icon: User,
+    title: '营销 · 消息', icon: Bell,
     children: [
-      { title: '用户管理', path: '/users' },
-      { title: '钱包流水', path: '/wallet-logs' },
-      { title: '积分流水', path: '/point-logs' },
-      { title: '邀请记录', path: '/invites' },
+      { title: '首页活动', path: '/banners' },
+      { title: '消息公告', path: '/announcements' },
+      { title: '站内消息', path: '/notifications' },
+      { title: '联系店长', path: '/contact-setting' },
     ],
   },
   {
-    title: '学习助手', icon: Reading,
+    title: '资产 · 学习助手', icon: Reading,
     children: [
+      { title: '钱包流水', path: '/wallet-logs' },
+      { title: '积分流水', path: '/point-logs' },
+      { title: '邀请记录', path: '/invites' },
       { title: '学习数据', path: '/study-data' },
       { title: 'AI 使用统计', path: '/assistant-usage' },
       { title: 'AI 知识库', path: '/knowledge' },
@@ -437,8 +500,100 @@ function onUserAction(cmd: string) {
   if (cmd === 'profile' || cmd === 'password') ElMessage.info('功能开发中，请稍候')
 }
 
-// ============ 全局搜索（命令面板） ============
-function openSearch() { searchOpen.value = true; searchQuery.value = '' }
+// ============ 顶栏快捷办理 ============
+async function onQuickAction(cmd: string) {
+  if (cmd === 'book') {
+    router.push({ path: '/reservations', query: { create: '1' } })
+    return
+  }
+  if (cmd === 'issue_card') {
+    router.push({ path: '/period-cards', query: { issue: '1' } })
+    return
+  }
+  if (cmd === 'receipt') {
+    router.push({ path: '/receipts' })
+    return
+  }
+  if (cmd === 'unlock_door') {
+    try {
+      const res = await http.get('/admin/locks', { params: workingStoreParams() })
+      const activeLocks = (res.data || []).filter((l: any) => l.status === 1)
+      if (!activeLocks.length) {
+        ElMessage.warning('当前门店暂无启用的门锁')
+        return
+      }
+      const target = activeLocks[0]
+      await ElMessageBox.confirm(
+        `确定远程打开「${target.lock_name || `门锁 #${target.id}`}」吗？`,
+        '远程开大门',
+        { type: 'warning', confirmButtonText: '确认开门', cancelButtonText: '取消' },
+      )
+      const unlockRes = await http.post(`/admin/locks/${target.id}/remote-unlock`)
+      ElMessage.success(unlockRes.message || '已远程开门')
+    } catch (e: any) {
+      if (e === 'cancel' || e === 'close') return
+      ElMessage.error(e?.response?.data?.detail || e?.message || '远程开门失败')
+    }
+  }
+}
+
+// ============ 全局万能搜索（页面 + 学员 + 订单 + 券码） ============
+const globalSearching = ref(false)
+const searchUsersRes = ref<any[]>([])
+const searchOrdersRes = ref<any[]>([])
+const searchExchangesRes = ref<any[]>([])
+let searchTimer: number | undefined
+
+function openSearch() {
+  searchOpen.value = true
+  searchQuery.value = ''
+  searchUsersRes.value = []
+  searchOrdersRes.value = []
+  searchExchangesRes.value = []
+}
+
+watch(searchQuery, (val) => {
+  if (searchTimer) window.clearTimeout(searchTimer)
+  const q = val.trim()
+  if (q.length < 2) {
+    searchUsersRes.value = []
+    searchOrdersRes.value = []
+    searchExchangesRes.value = []
+    globalSearching.value = false
+    return
+  }
+  searchTimer = window.setTimeout(async () => {
+    globalSearching.value = true
+    const storeParams = workingStoreParams()
+    try {
+      const [uRes, oRes, eRes] = await Promise.allSettled([
+        canAccessPath('/users') ? http.get('/admin/users', { params: { keyword: q, page: 1, page_size: 5 } }) : Promise.resolve(null),
+        canAccessPath('/reservations') ? http.get('/admin/reservations', { params: { ...storeParams, keyword: q, page: 1, page_size: 5 } }) : Promise.resolve(null),
+        canAccessPath('/exchange-records') ? http.get('/admin/exchange-records', { params: { ...storeParams, keyword: q, page: 1, page_size: 5 } }) : Promise.resolve(null),
+      ])
+      if (searchQuery.value.trim() !== q) return
+      searchUsersRes.value = uRes.status === 'fulfilled' && uRes.value ? (uRes.value.data?.items || []) : []
+      searchOrdersRes.value = oRes.status === 'fulfilled' && oRes.value ? (oRes.value.data?.items || []) : []
+      searchExchangesRes.value = eRes.status === 'fulfilled' && eRes.value ? (eRes.value.data?.items || []) : []
+    } finally {
+      if (searchQuery.value.trim() === q) globalSearching.value = false
+    }
+  }, 260)
+})
+
+function pickGlobalUser(u: any) {
+  searchOpen.value = false
+  openUserDrawer(u.id, 'cards')
+}
+function pickGlobalOrder(o: any) {
+  searchOpen.value = false
+  router.push({ path: '/reservations', query: { keyword: o.order_no } })
+}
+function pickGlobalExchange(ex: any) {
+  searchOpen.value = false
+  router.push({ path: '/exchange-records', query: { keyword: ex.coupon_code || '' } })
+}
+
 const allPages = computed(() => {
   const out: any[] = []
   for (const m of menu.value) {
@@ -762,6 +917,25 @@ onUnmounted(() => {
   display: none;
 }
 
+/* ============ 顶栏快捷办理按钮 & 万能搜索 ============ */
+.quick-act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #14161a;
+  color: #ffd000;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+}
+.quick-act-btn:hover { opacity: 0.9; transform: translateY(-1px); }
+.cmdk-sub { font-size: 12px; color: #909399; font-weight: 400; margin-left: 4px; }
+
 /* ============ 响应式 ============ */
 @media (max-width: 768px) {
   .shell { grid-template-columns: 1fr !important; }
@@ -818,6 +992,8 @@ onUnmounted(() => {
   .icon-btn { width: 34px; height: 34px; padding: 6px; }
   .search-btn { min-width: 0; width: 34px; height: 34px; padding: 0; justify-content: center; }
   .search-btn span, .search-btn kbd { display: none; }
+  .quick-act-btn { width: 34px; height: 34px; padding: 0; justify-content: center; }
+  .quick-act-btn span { display: none; }
   .user-chip { padding: 3px 6px 3px 3px; gap: 4px; }
   .uname { display: none; }
 

@@ -223,12 +223,22 @@
       size="small"
       border
       :max-height="tableMaxHeight"
+      :row-class-name="orderRowClass"
       class="order-table"
     >
-      <el-table-column prop="order_no" label="订单号" width="158" :fixed="isMobile ? false : true" />
-      <el-table-column label="用户" width="108">
+      <el-table-column label="订单号" width="164" :fixed="isMobile ? false : true">
         <template #default="{ row }">
-          <div class="cell-main">{{ row.user_nickname || '-' }}</div>
+          <span class="mono copy-inline" title="点击复制订单号" @click="copyText(row.order_no, '订单号')">{{ row.order_no }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="用户" width="116">
+        <template #default="{ row }">
+          <div class="cell-main">
+            <button v-if="row.user_id" type="button" class="user-link" @click="openUserDrawer(row.user_id, 'orders')">
+              {{ row.user_nickname || `用户#${row.user_id}` }}
+            </button>
+            <span v-else>{{ row.user_nickname || '-' }}</span>
+          </div>
           <div class="sub">ID {{ row.user_id }}</div>
         </template>
       </el-table-column>
@@ -412,6 +422,12 @@
           <el-select v-model="createForm.bill_type" style="width:100%" @change="clearPreview">
             <el-option v-for="item in createBillTypes" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
+          <div class="quick-chips">
+            <button type="button" @click="applyQuickBooking('2h')">现在起 2小时</button>
+            <button type="button" @click="applyQuickBooking('4h')">现在起 4小时</button>
+            <button type="button" @click="applyQuickBooking('today')">今日全天</button>
+            <button type="button" @click="applyQuickBooking('tomorrow')">明日全天</button>
+          </div>
         </el-form-item>
         <el-form-item label="开始">
           <el-date-picker
@@ -628,6 +644,8 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onWorkingStoreChange, resolveFilterStoreId } from '../utils/workingStore'
 import { useIsMobile } from '../composables/useIsMobile'
+import { copyText } from '../utils/clipboard'
+import { openUserDrawer } from '../utils/userDrawer'
 import http from '../api/http'
 
 const route = useRoute()
@@ -721,6 +739,42 @@ function formatIsoDate(d: Date) {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+function formatIsoDateTime(d: Date) {
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${formatIsoDate(d)}T${hh}:${mm}:00`
+}
+
+function applyQuickBooking(preset: '2h' | '4h' | 'today' | 'tomorrow') {
+  clearPreview()
+  const now = new Date()
+  if (preset === '2h' || preset === '4h') {
+    const hours = preset === '2h' ? 2 : 4
+    const end = new Date(now.getTime() + hours * 3600 * 1000)
+    createForm.bill_type = 'hourly'
+    createForm.start_time = formatIsoDateTime(now)
+    createForm.end_time = formatIsoDateTime(end)
+  } else if (preset === 'today') {
+    const d = formatIsoDate(now)
+    createForm.bill_type = 'daily'
+    createForm.start_time = `${d}T00:00:00`
+    createForm.end_time = `${d}T23:59:59`
+  } else if (preset === 'tomorrow') {
+    const t = new Date(now)
+    t.setDate(t.getDate() + 1)
+    const d = formatIsoDate(t)
+    createForm.bill_type = 'daily'
+    createForm.start_time = `${d}T00:00:00`
+    createForm.end_time = `${d}T23:59:59`
+  }
+}
+
+function orderRowClass({ row }: { row: any }) {
+  if (row.status === 3 || row.status === 2) return 'row-muted'
+  if (row.pay_status === 0 && row.status !== 3) return 'row-unpaid'
+  return ''
 }
 
 const createBillTypes = [
@@ -1463,6 +1517,22 @@ onUnmounted(() => {
 .filters :deep(.el-form-item) { margin-bottom: 8px; margin-right: 12px; }
 .tip { margin-bottom: 10px; }
 .order-table { width: 100%; }
+.mono { font-family: 'Consolas', 'Menlo', monospace; font-size: 12px; }
+.user-link {
+  border: 0; background: transparent; padding: 0; color: #409eff; font-weight: 500;
+  cursor: pointer; font-size: inherit; text-align: left;
+}
+.user-link:hover { text-decoration: underline; }
+.copy-inline { cursor: pointer; }
+.copy-inline:hover { color: #409eff; text-decoration: underline; }
+.quick-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.quick-chips button {
+  border: 1px solid #dcdfe6; background: #fff; color: #606266;
+  border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+}
+.quick-chips button:hover { border-color: #14161a; background: #14161a; color: #ffd000; }
+:deep(.row-unpaid td) { background: #fffbeb !important; }
+:deep(.row-muted td) { opacity: 0.62; }
 .cell-main { line-height: 1.3; }
 .sub { font-size: 12px; color: #999; line-height: 1.3; }
 .change-seat-meta { line-height: 1.8; }

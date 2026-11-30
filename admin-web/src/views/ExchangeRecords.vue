@@ -118,14 +118,27 @@
 
     <el-table v-else :data="list" v-loading="loading" stripe>
       <el-table-column prop="id" label="ID" width="64" />
-      <el-table-column label="用户" min-width="140">
+      <el-table-column label="用户" min-width="150">
         <template #default="{ row }">
-          <div>{{ row.user_nickname || '-' }}</div>
-          <div class="sub">ID {{ row.user_id }}<span v-if="row.user_phone"> · {{ row.user_phone }}</span></div>
+          <div>
+            <button v-if="row.user_id" type="button" class="user-link" @click="openUserDrawer(row.user_id, 'exchanges')">
+              {{ row.user_nickname || `用户#${row.user_id}` }}
+            </button>
+            <span v-else>{{ row.user_nickname || '-' }}</span>
+          </div>
+          <div class="sub">
+            ID {{ row.user_id || '-' }}
+            <span v-if="row.user_phone" class="copy-inline" title="点击复制手机号" @click="copyText(row.user_phone, '手机号')"> · {{ row.user_phone }}</span>
+          </div>
         </template>
       </el-table-column>
       <el-table-column prop="deal_name" label="商品" min-width="170" show-overflow-tooltip />
-      <el-table-column prop="coupon_code" label="券码" width="150" show-overflow-tooltip />
+      <el-table-column label="券码" width="160" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.coupon_code" class="mono copy-inline" title="点击复制券码" @click="copyText(row.coupon_code, '券码')">{{ row.coupon_code }}</span>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="deal_type" label="类型" width="95" />
       <el-table-column label="参考价" width="95">
         <template #default="{ row }">
@@ -159,12 +172,16 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import http from '../api/http'
 import { useIsMobile } from '../composables/useIsMobile'
+import { copyText } from '../utils/clipboard'
+import { openUserDrawer } from '../utils/userDrawer'
 import { onWorkingStoreChange, workingStoreParams } from '../utils/workingStore'
 
+const route = useRoute()
 const isMobile = useIsMobile()
 const list = ref<any[]>([])
 const loading = ref(false)
@@ -244,6 +261,9 @@ function search() {
 
 let offWorkingStore: (() => void) | undefined
 onMounted(() => {
+  if (typeof route.query.keyword === 'string' && route.query.keyword.trim()) {
+    keyword.value = route.query.keyword.trim()
+  }
   load()
   loadStats()
   offWorkingStore = onWorkingStoreChange(() => {
@@ -262,6 +282,13 @@ onUnmounted(() => offWorkingStore?.())
 .right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sub { font-size: 12px; color: #999; }
 .mono { font-family: 'Consolas', 'Menlo', monospace; }
+.user-link {
+  border: 0; background: transparent; padding: 0; color: #409eff; font-weight: 500;
+  cursor: pointer; font-size: inherit; text-align: left;
+}
+.user-link:hover { text-decoration: underline; }
+.copy-inline { cursor: pointer; }
+.copy-inline:hover { color: #409eff; text-decoration: underline; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
 .stat-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
 @media (max-width: 768px) {

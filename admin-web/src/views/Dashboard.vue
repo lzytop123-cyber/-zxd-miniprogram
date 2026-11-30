@@ -12,6 +12,25 @@
       </div>
     </header>
 
+    <!-- 店长快捷动作栏 -->
+    <section class="action-bar">
+      <button type="button" class="act-btn act-dark" @click="router.push('/live-board')">
+        <el-icon><Monitor /></el-icon><span>实时占座</span>
+      </button>
+      <button type="button" class="act-btn" @click="router.push({ path: '/reservations', query: { create: '1' } })">
+        <el-icon><Calendar /></el-icon><span>代同学预约</span>
+      </button>
+      <button type="button" class="act-btn" @click="router.push({ path: '/period-cards', query: { issue: '1' } })">
+        <el-icon><Ticket /></el-icon><span>手动发卡</span>
+      </button>
+      <button type="button" class="act-btn" @click="router.push('/receipts')">
+        <el-icon><Money /></el-icon><span>登记收款</span>
+      </button>
+      <button type="button" class="act-btn act-green" :disabled="doorUnlocking" @click="remoteUnlockDoor">
+        <el-icon><Key /></el-icon><span>{{ doorUnlocking ? '开门中…' : '远程开大门' }}</span>
+      </button>
+    </section>
+
     <!-- 主要指标（3 张大卡） -->
     <section class="kpi-primary">
       <article v-for="k in primary" :key="k.label" class="kpi" :class="k.accent">
@@ -62,7 +81,13 @@
     <div class="two-col">
       <section class="panel">
         <header class="panel-head">
-          <h3>近 7 日营收</h3>
+          <div class="rev-head-left">
+            <h3>近 {{ revenueDays }} 日营收</h3>
+            <div class="rev-switch">
+              <button type="button" :class="{ active: revenueDays === 7 }" @click="switchRevenueDays(7)">7天</button>
+              <button type="button" :class="{ active: revenueDays === 30 }" @click="switchRevenueDays(30)">30天</button>
+            </div>
+          </div>
           <span class="muted">总计 ¥{{ revenueSum.toLocaleString('zh-CN') }} · {{ revenueOrders }} 单</span>
         </header>
         <div ref="chartEl" class="revenue-chart"></div>
@@ -107,12 +132,13 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { onWorkingStoreChange, workingStoreParams } from '../utils/workingStore'
 import { getAdminToken } from '../utils/adminAuth'
 import {
   Refresh, ArrowRight, ArrowDown, Download,
-  Money, TrendCharts, PieChart,
+  Money, TrendCharts, PieChart, Monitor, Calendar, Key,
   Ticket, User, Plus, Location, OfficeBuilding,
   CreditCard, Setting, Bell,
 } from '@element-plus/icons-vue'
@@ -124,10 +150,13 @@ import http from '../api/http'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, MarkLineComponent, CanvasRenderer])
 
+const router = useRouter()
 const revenue = ref<any[]>([])
+const revenueDays = ref<7 | 30>(7)
 const stats = ref<any>({})
 const todos = ref<any>({})
 const loading = ref(false)
+const doorUnlocking = ref(false)
 const adminName = ref('管理员')
 
 const dateLine = computed(() => {
@@ -279,8 +308,38 @@ async function loadStats() {
   stats.value = res.data
 }
 async function loadRevenue() {
-  const res = await http.get('/admin/stats/revenue', { params: workingStoreParams({ days: 7 }) })
+  const res = await http.get('/admin/stats/revenue', { params: workingStoreParams({ days: revenueDays.value }) })
   revenue.value = res.data
+}
+async function switchRevenueDays(days: 7 | 30) {
+  if (revenueDays.value === days) return
+  revenueDays.value = days
+  await loadRevenue()
+}
+async function remoteUnlockDoor() {
+  if (doorUnlocking.value) return
+  doorUnlocking.value = true
+  try {
+    const res = await http.get('/admin/locks', { params: workingStoreParams() })
+    const activeLocks = (res.data || []).filter((l: any) => l.status === 1)
+    if (!activeLocks.length) {
+      ElMessage.warning('当前门店暂无启用的门锁')
+      return
+    }
+    const target = activeLocks[0]
+    await ElMessageBox.confirm(
+      `确定远程打开「${target.lock_name || `门锁 #${target.id}`}」吗？`,
+      '远程开大门',
+      { type: 'warning', confirmButtonText: '确认开门', cancelButtonText: '取消' },
+    )
+    const unlockRes = await http.post(`/admin/locks/${target.id}/remote-unlock`)
+    ElMessage.success(unlockRes.message || '已远程开门')
+  } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.response?.data?.detail || e?.message || '远程开门失败')
+  } finally {
+    doorUnlocking.value = false
+  }
 }
 async function refreshAll() {
   loading.value = true
@@ -332,7 +391,52 @@ onUnmounted(() => offWorkingStore?.())
 }
 
 /* ============ 顶部问候 ============ */
-.greet { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; gap: 16px; flex-wrap: wrap; }
+.greet { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 16px; gap: 16px; flex-wrap: wrap; }
+.action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  color: #1f2028;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.act-btn:hover { border-color: #14161a; transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06); }
+.act-btn.act-dark { background: #14161a; border-color: #14161a; color: #ffd000; }
+.act-btn.act-green { background: #f0fdf4; border-color: #86efac; color: #15803d; }
+.rev-head-left { display: flex; align-items: center; gap: 10px; }
+.rev-switch {
+  display: inline-flex;
+  background: #f2f3f6;
+  padding: 2px;
+  border-radius: 8px;
+  gap: 2px;
+}
+.rev-switch button {
+  border: 0;
+  background: transparent;
+  color: #606266;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.rev-switch button.active {
+  background: #14161a;
+  color: #ffd000;
+  font-weight: 600;
+}
 .greet h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: 0.3px; color: #16171d; }
 .greet p  { margin: 6px 0 0; font-size: 13px; color: #8a8b93; letter-spacing: 0.3px; }
 .quick { display: flex; align-items: center; gap: 12px; }

@@ -517,6 +517,7 @@ def store_live_board(
         upcoming_by_seat.setdefault(r.seat_id, []).append(
             {
                 "reservation_id": r.id,
+                "user_id": u.id,
                 "user": u.nickname or f"用户{u.id}",
                 "phone": u.phone or "",
                 "bill_type": bt_label,
@@ -549,6 +550,7 @@ def store_live_board(
             is_hourly = r.bill_type == BillType.hourly
             info = {
                 "reservation_id": r.id,
+                "user_id": u.id,
                 "user": u.nickname or f"用户{u.id}",
                 "phone": u.phone or "",
                 "bill_type": bt_label,

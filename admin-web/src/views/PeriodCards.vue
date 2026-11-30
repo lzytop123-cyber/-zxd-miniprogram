@@ -65,12 +65,19 @@
       <div v-if="!loading && !list.length" class="m-empty">暂无期限卡</div>
     </div>
 
-    <el-table v-else :data="list" v-loading="loading" stripe>
+    <el-table v-else :data="list" v-loading="loading" stripe :row-class-name="cardRowClass">
       <el-table-column prop="id" label="ID" width="66" />
-      <el-table-column label="用户" min-width="140">
+      <el-table-column label="用户" min-width="150">
         <template #default="{ row }">
-          <div>{{ row.user_nickname || '-' }}</div>
-          <div class="sub">ID {{ row.user_id }}<span v-if="row.user_phone"> · {{ row.user_phone }}</span></div>
+          <div>
+            <button type="button" class="user-link" @click="openUserDrawer(row.user_id, 'cards')">
+              {{ row.user_nickname || `用户#${row.user_id}` }}
+            </button>
+          </div>
+          <div class="sub">
+            ID {{ row.user_id }}
+            <span v-if="row.user_phone" class="copy-inline" title="点击复制手机号" @click="copyText(row.user_phone, '手机号')"> · {{ row.user_phone }}</span>
+          </div>
         </template>
       </el-table-column>
       <el-table-column prop="card_name" label="卡名称" min-width="150" show-overflow-tooltip />
@@ -171,6 +178,10 @@
         </el-form-item>
         <el-form-item label="有效天数">
           <el-input-number v-model="issueForm.valid_days" :min="1" placeholder="留空按默认" style="width:100%" />
+          <div class="quick-chips">
+            <button v-for="d in [7, 30, 90, 180]" :key="d" type="button" :class="{ active: issueForm.valid_days === d }" @click="issueForm.valid_days = d">{{ d }}天</button>
+            <button type="button" :class="{ active: issueForm.valid_days == null }" @click="issueForm.valid_days = null">默认</button>
+          </div>
           <div class="hint">可选，从今日起算的卡面有效期天数；留空时单日天卡默认 90 天，其余按默认规则</div>
         </el-form-item>
         <el-form-item label="卡名称"><el-input v-model="issueForm.card_name" placeholder="可选" /></el-form-item>
@@ -197,6 +208,9 @@
         </el-form-item>
         <el-form-item label="延长天数">
           <el-input-number v-model="editForm.extend_days" :min="0" style="width:100%" />
+          <div class="quick-chips">
+            <button v-for="d in [1, 7, 30, 90]" :key="d" type="button" :class="{ active: editForm.extend_days === d }" @click="editForm.extend_days = d">+{{ d }}天</button>
+          </div>
           <div class="hint">续费用：卡面截止日期 +N；天/周/月/季卡的「连续约满天数」同步 +N</div>
         </el-form-item>
         <el-form-item v-if="editForm.card_type === 'hourly'" label="剩余小时">
@@ -226,7 +240,9 @@ import { onWorkingStoreChange, resolveFilterStoreId, workingStoreParams } from '
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api/http'
+import { copyText } from '../utils/clipboard'
 import { parsePageResult } from '../utils/pageData'
+import { openUserDrawer } from '../utils/userDrawer'
 
 const list = ref<any[]>([])
 const loading = ref(false)
@@ -306,6 +322,13 @@ const route = useRoute()
 function formatDateTime(v?: string | null) {
   if (!v) return '-'
   return String(v).replace('T', ' ').slice(0, 16)
+}
+
+function cardRowClass({ row }: { row: any }) {
+  if (row.status !== 1) return 'row-muted'
+  const remain = row.validity_days_remaining
+  if (remain != null && remain >= 0 && remain <= 3) return 'row-urgent'
+  return ''
 }
 
 async function loadStores() {
@@ -454,8 +477,8 @@ onMounted(async () => {
   }
   await loadStores()
   load()
-  if (route.query.issue === '1' && qUser) {
-    openIssue(Number(qUser))
+  if (route.query.issue === '1') {
+    openIssue(qUser ? Number(qUser) : undefined)
   }
   offWorkingStore = onWorkingStoreChange(() => { page.value = 1; load() })
 })
@@ -466,6 +489,23 @@ onUnmounted(() => offWorkingStore?.())
 .header-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sub { font-size: 12px; color: #999; }
+.user-link {
+  border: 0; background: transparent; padding: 0; color: #409eff; font-weight: 500;
+  cursor: pointer; font-size: inherit; text-align: left;
+}
+.user-link:hover { text-decoration: underline; }
+.copy-inline { cursor: pointer; }
+.copy-inline:hover { color: #409eff; text-decoration: underline; }
+.quick-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.quick-chips button {
+  border: 1px solid #dcdfe6; background: #fff; color: #606266;
+  border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+}
+.quick-chips button.active, .quick-chips button:hover {
+  border-color: #14161a; background: #14161a; color: #ffd000;
+}
+:deep(.row-urgent td) { background: #fef2f2 !important; }
+:deep(.row-muted td) { opacity: 0.58; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
 .hint { font-size: 12px; color: #999; margin-top: 4px; }
 .m-card-list { display: flex; flex-direction: column; gap: 10px; }

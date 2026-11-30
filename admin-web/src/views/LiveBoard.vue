@@ -286,7 +286,15 @@
         <el-descriptions :column="1" border size="small">
           <el-descriptions-item label="学员">
             <div class="detail-row">
-              <strong>{{ activeSeat.info.user }}</strong>
+              <button
+                v-if="activeSeat.info.user_id"
+                type="button"
+                class="user-link"
+                @click="seatDialogVisible = false; openUserDrawer(activeSeat.info.user_id, 'orders')"
+              >
+                <strong>{{ activeSeat.info.user }}</strong>
+              </button>
+              <strong v-else>{{ activeSeat.info.user }}</strong>
               <el-tag :type="activeSeat.info.checked_in ? 'success' : 'warning'" size="small">
                 {{ activeSeat.info.checked_in ? '已入座' : '已预约未到店' }}
               </el-tag>
@@ -351,7 +359,13 @@
           </el-descriptions-item>
           <el-descriptions-item label="学员">
             <div class="detail-row">
-              <span>{{ up.user }}</span>
+              <button
+                v-if="up.user_id"
+                type="button"
+                class="user-link"
+                @click="seatDialogVisible = false; openUserDrawer(up.user_id, 'orders')"
+              >{{ up.user }}</button>
+              <span v-else>{{ up.user }}</span>
               <el-button
                 v-if="up.phone"
                 link
@@ -404,6 +418,7 @@ import { useRequiredStoreId } from '../composables/useWorkingStore'
 import { useIsMobile } from '../composables/useIsMobile'
 import { resolveRequiredStoreId, setWorkingStoreId } from '../utils/workingStore'
 import { isHqAdmin } from '../utils/adminAuth'
+import { openUserDrawer } from '../utils/userDrawer'
 
 const router = useRouter()
 const isMobile = useIsMobile()
@@ -1059,6 +1074,11 @@ onUnmounted(() => {
 .expire-panel .phone { color: #8b95a1; margin-left: 8px; font-size: 12px; }
 .detail-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .detail-row .mono { font-family: 'Consolas', 'Menlo', monospace; }
+.user-link {
+  border: 0; background: transparent; padding: 0; color: #409eff;
+  cursor: pointer; font-size: inherit; text-align: left;
+}
+.user-link:hover { text-decoration: underline; }
 .dialog-free-banner {
   display: flex;
   align-items: center;

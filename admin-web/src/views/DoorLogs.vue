@@ -74,19 +74,30 @@
       <div v-if="!loading && !list.length" class="m-empty">暂无开门记录</div>
     </div>
 
-    <el-table v-else :data="list" v-loading="loading" stripe>
+    <el-table v-else :data="list" v-loading="loading" stripe :row-class-name="({ row }: any) => row.result === 0 ? 'row-fail' : ''">
       <el-table-column prop="opened_at" label="时间" width="170" />
       <el-table-column label="门锁" width="100">
         <template #default="{ row }">{{ row.lock_name || '-' }}</template>
       </el-table-column>
-      <el-table-column label="用户" width="130">
+      <el-table-column label="用户" width="150">
         <template #default="{ row }">
-          <div>{{ row.user_nickname || '-' }}</div>
-          <div class="sub">{{ row.user_phone || (row.user_id ? `ID ${row.user_id}` : '-') }}</div>
+          <div>
+            <button v-if="row.user_id" type="button" class="user-link" @click="openUserDrawer(row.user_id, 'orders')">
+              {{ row.user_nickname || `用户#${row.user_id}` }}
+            </button>
+            <span v-else>{{ row.user_nickname || '-' }}</span>
+          </div>
+          <div class="sub">
+            <span v-if="row.user_phone" class="copy-inline" title="点击复制手机号" @click="copyText(row.user_phone, '手机号')">{{ row.user_phone }}</span>
+            <span v-else>{{ row.user_id ? `ID ${row.user_id}` : '-' }}</span>
+          </div>
         </template>
       </el-table-column>
-      <el-table-column label="订单号" min-width="160" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.order_no || '-' }}</template>
+      <el-table-column label="订单号" min-width="165" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.order_no" class="mono copy-inline" title="点击复制订单号" @click="copyText(row.order_no, '订单号')">{{ row.order_no }}</span>
+          <span v-else>-</span>
+        </template>
       </el-table-column>
       <el-table-column label="方式" width="90">
         <template #default="{ row }">{{ row.open_type_label || row.open_type || '-' }}</template>
@@ -117,6 +128,8 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import http from '../api/http'
 import { useIsMobile } from '../composables/useIsMobile'
+import { copyText } from '../utils/clipboard'
+import { openUserDrawer } from '../utils/userDrawer'
 import { onWorkingStoreChange, resolveFilterStoreId, workingStoreParams } from '../utils/workingStore'
 
 const isMobile = useIsMobile()
@@ -199,6 +212,14 @@ onUnmounted(() => offWorkingStore?.())
 .filters { margin-bottom: 8px; }
 .sub { font-size: 12px; color: #999; }
 .mono { font-family: 'Consolas', 'Menlo', monospace; }
+.user-link {
+  border: 0; background: transparent; padding: 0; color: #409eff; font-weight: 500;
+  cursor: pointer; font-size: inherit; text-align: left;
+}
+.user-link:hover { text-decoration: underline; }
+.copy-inline { cursor: pointer; }
+.copy-inline:hover { color: #409eff; text-decoration: underline; }
+:deep(.row-fail td) { background: #fef2f2 !important; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
 .m-card-list { display: flex; flex-direction: column; gap: 10px; }
 .m-card { border: 1px solid #ebeef5; border-radius: 10px; padding: 12px; background: #fff; }
