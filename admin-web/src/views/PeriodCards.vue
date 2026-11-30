@@ -149,7 +149,17 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="门店ID"><el-input-number v-model="issueForm.store_id" :min="1" style="width:100%" /></el-form-item>
+        <el-form-item label="门店">
+          <el-select
+            v-model="issueForm.store_id"
+            :clearable="stores.length > 1"
+            :disabled="stores.length === 1"
+            placeholder="请选择门店"
+            style="width:100%"
+          >
+            <el-option v-for="s in stores" :key="s.id" :label="s.name" :value="s.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="卡类型">
           <el-select v-model="issueForm.card_type" style="width:100%">
             <el-option v-for="t in cardTypes" :key="t.value" :label="t.label" :value="t.value" />
@@ -226,6 +236,7 @@ const total = ref(0)
 const keyword = ref('')
 const cardType = ref<string | null>(null)
 const statusFilter = ref<string | null>(null)
+const stores = ref<any[]>([])
 const userOptions = ref<any[]>([])
 const userSearching = ref(false)
 
@@ -297,6 +308,15 @@ function formatDateTime(v?: string | null) {
   return String(v).replace('T', ' ').slice(0, 16)
 }
 
+async function loadStores() {
+  try {
+    const res = await http.get('/admin/stores')
+    stores.value = res.data || []
+  } catch {
+    stores.value = []
+  }
+}
+
 async function searchUsers(q: string) {
   userSearching.value = true
   try {
@@ -353,9 +373,10 @@ function openIssue(preselectUserId?: number) {
     ? preselectUserId
     : (/^\d+$/.test(keyword.value.trim()) ? Number(keyword.value.trim()) : null)
   issueForm.user_id = targetUid
-  issueForm.store_id = resolveFilterStoreId()
+  issueForm.store_id = resolveFilterStoreId() || (stores.value.length === 1 ? stores.value[0].id : null)
   issueForm.valid_days = null
   issueVisible.value = true
+  if (!stores.value.length) void loadStores()
   void searchUsers(targetUid ? String(targetUid) : '')
 }
 
@@ -425,12 +446,13 @@ async function revoke(row: any) {
 }
 
 let offWorkingStore: (() => void) | undefined
-onMounted(() => {
+onMounted(async () => {
   const qUser = route.query.userId || route.query.user_id
   if (qUser) keyword.value = String(qUser)
   if (route.query.expiring === '1' || route.query.expiring_days) {
     statusFilter.value = 'expiring'
   }
+  await loadStores()
   load()
   if (route.query.issue === '1' && qUser) {
     openIssue(Number(qUser))
