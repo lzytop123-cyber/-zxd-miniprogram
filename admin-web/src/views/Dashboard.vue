@@ -176,6 +176,8 @@ const secondary = computed(() => [
 ])
 
 const todoList = computed(() => [
+  { label: '7天内到期卡', count: todos.value.expiring_cards ?? 0, link: '/period-cards?expiring=1', icon: Ticket, sub: '临期学员待跟进续费' },
+  { label: '待核对收款', count: todos.value.receipts_to_review ?? 0, link: '/receipts', icon: Money, sub: '缺日期 / 退款 / 核销待对账' },
   { label: '待付款订单', count: todos.value.unpaid_orders ?? 0, link: '/reservations?pay_status=0', icon: CreditCard, sub: '预约提交但未支付' },
   { label: '待配置团购', count: todos.value.pending_deal_mappings ?? 0, link: '/deal-mappings', icon: Setting, sub: '缺映射的团购券' },
   { label: '座位不完整门店', count: (todos.value.incomplete_seat_stores || []).length, link: '/seats', icon: OfficeBuilding, sub: '楼层/座位待补' },

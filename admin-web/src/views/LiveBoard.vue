@@ -15,6 +15,15 @@
         </el-select>
         <el-button
           size="small"
+          type="success"
+          :loading="doorUnlocking"
+          :disabled="!storeId"
+          @click="remoteUnlockStoreDoor"
+        >
+          远程开大门
+        </el-button>
+        <el-button
+          size="small"
           :type="expiring.length ? 'danger' : ''"
           @click="showExpiring = !showExpiring"
         >
@@ -95,6 +104,7 @@
           <span class="chip"><i class="dot s-occupied" />在座 <b>{{ data?.counts?.occupied ?? 0 }}</b></span>
           <span class="chip"><i class="dot s-booked" />已预约未到 <b>{{ data?.counts?.booked ?? 0 }}</b></span>
           <span class="chip"><i class="dot s-free" />空闲 <b>{{ data?.counts?.free ?? 0 }}</b></span>
+          <span v-if="upcomingFreeCount > 0" class="chip"><i class="dot s-upcoming" />今日稍后有约 <b>{{ upcomingFreeCount }}</b></span>
           <span class="chip"><i class="dot s-disabled" />停用 <b>{{ data?.counts?.disabled ?? 0 }}</b></span>
           <span class="chip total">共 <b>{{ totalSeats }}</b> 座</span>
         </div>
@@ -117,6 +127,7 @@
         <button type="button" :class="{ active: mobileStateFilter === 'all' }" @click="mobileStateFilter = 'all'">全部 {{ allSeats.length }}</button>
         <button type="button" :class="{ active: mobileStateFilter === 'occupied' }" @click="mobileStateFilter = 'occupied'">在座 {{ data?.counts?.occupied ?? 0 }}</button>
         <button type="button" :class="{ active: mobileStateFilter === 'booked' }" @click="mobileStateFilter = 'booked'">已预约 {{ data?.counts?.booked ?? 0 }}</button>
+        <button v-if="upcomingFreeCount > 0" type="button" :class="{ active: mobileStateFilter === 'upcoming' }" @click="mobileStateFilter = 'upcoming'">稍后有约 {{ upcomingFreeCount }}</button>
         <button type="button" :class="{ active: mobileStateFilter === 'free' }" @click="mobileStateFilter = 'free'">空闲 {{ data?.counts?.free ?? 0 }}</button>
       </div>
     </div>
@@ -127,7 +138,7 @@
         v-for="seat in filteredMobileSeats"
         :key="seat.id"
         class="m-seat-card"
-        :class="['ms-' + seat.state, { clickable: !!seat.info }]"
+        :class="['ms-' + seat.state, { 'ms-upcoming': isFreeWithUpcoming(seat), clickable: seat.state !== 'disabled' }]"
         @click="openSeatDetail(seat)"
       >
         <div class="m-seat-left">
@@ -145,12 +156,24 @@
             <div class="m-seat-meta">
               {{ seat.info.bill_type }} · {{ seat.info.is_hourly ? seat.info.today_hours : `预计离场 ${seat.info.leave_at}` }}
             </div>
+            <div v-if="seat.upcoming?.length" class="m-seat-upcoming-note">
+              稍后 {{ seat.upcoming[0].start_at }} {{ seat.upcoming[0].user }}<span v-if="seat.upcoming.length > 1"> 等{{ seat.upcoming.length }}笔</span>
+            </div>
+          </template>
+          <template v-else-if="isFreeWithUpcoming(seat)">
+            <div class="m-seat-user">
+              <b>{{ seat.upcoming[0].user }}</b>
+              <span class="m-seat-tag b-upcoming">今日稍后有约</span>
+            </div>
+            <div class="m-seat-meta">
+              {{ seat.upcoming[0].today_hours }} · {{ seat.upcoming[0].bill_type }}<span v-if="seat.upcoming.length > 1">（共{{ seat.upcoming.length }}笔）</span>
+            </div>
           </template>
           <div v-else class="m-seat-empty">
             {{ stateLabels[seat.state] || seat.state }}
           </div>
         </div>
-        <div v-if="seat.info" class="m-seat-act">详情 ›</div>
+        <div v-if="seat.state !== 'disabled'" class="m-seat-act">{{ hasSeatDetail(seat) ? '详情 ›' : '代预约 ›' }}</div>
       </div>
       <div v-if="!filteredMobileSeats.length" class="board-notice">该状态下暂无座位</div>
     </div>
@@ -178,36 +201,58 @@
           class="seat"
           :class="[
             's-' + seat.state,
-            { 'not-checked': seat.info && !seat.info.checked_in, 'seat--clickable': !!seat.info },
+            {
+              'not-checked': seat.info && !seat.info.checked_in,
+              'has-upcoming': isFreeWithUpcoming(seat),
+              'seat--clickable': seat.state !== 'disabled',
+            },
             popSide(seat),
           ]"
           :style="seatStyle(seat)"
           @click="openSeatDetail(seat)"
         >
+          <span v-if="seat.upcoming?.length" class="upcoming-dot" title="今日稍后有预约" />
           <div class="code">{{ seat.seat_code }}</div>
           <template v-if="seat.info">
             <div class="who">{{ shortName(seat.info.user) }}</div>
             <div class="time">{{ seat.info.is_hourly ? seat.info.today_hours : seat.info.bill_type }}</div>
           </template>
-          <div v-if="seat.info" class="pop">
-            <div class="pop-head">
-              <span class="pop-user">{{ seat.info.user }}</span>
-              <span class="pop-badge" :class="'b-' + seat.state">
-                {{ seat.info.checked_in ? '已入座' : '已预约未到店' }}
-              </span>
-            </div>
-            <div class="pop-grid">
-              <span class="lbl">座位</span><span>{{ seat.seat_code }} · {{ seat.zone_name }}</span>
-              <span class="lbl">手机</span><span>{{ seat.info.phone || '未绑定' }}</span>
-              <span class="lbl">类型</span><span>{{ seat.info.bill_type }}</span>
-              <span class="lbl">有效期</span><span>{{ seat.info.period }}</span>
-              <template v-if="!seat.info.is_hourly">
-                <span class="lbl">预计离场</span><span>今日 {{ seat.info.leave_at }}</span>
-              </template>
-              <template v-if="seat.info.check_in">
-                <span class="lbl">到店</span><span>{{ seat.info.check_in }}</span>
-              </template>
-              <span class="lbl">订单</span><span class="mono">{{ seat.info.order_no }}</span>
+          <template v-else-if="isFreeWithUpcoming(seat)">
+            <div class="who upcoming-who">{{ seat.upcoming[0].start_at }}约</div>
+            <div class="time">今日有约</div>
+          </template>
+          <div v-if="hasSeatDetail(seat)" class="pop">
+            <template v-if="seat.info">
+              <div class="pop-head">
+                <span class="pop-user">{{ seat.info.user }}</span>
+                <span class="pop-badge" :class="'b-' + seat.state">
+                  {{ seat.info.checked_in ? '已入座' : '已预约未到店' }}
+                </span>
+              </div>
+              <div class="pop-grid">
+                <span class="lbl">座位</span><span>{{ seat.seat_code }} · {{ seat.zone_name }}</span>
+                <span class="lbl">手机</span><span>{{ seat.info.phone || '未绑定' }}</span>
+                <span class="lbl">类型</span><span>{{ seat.info.bill_type }}</span>
+                <span class="lbl">有效期</span><span>{{ seat.info.period }}</span>
+                <template v-if="!seat.info.is_hourly">
+                  <span class="lbl">预计离场</span><span>今日 {{ seat.info.leave_at }}</span>
+                </template>
+                <template v-if="seat.info.check_in">
+                  <span class="lbl">到店</span><span>{{ seat.info.check_in }}</span>
+                </template>
+                <span class="lbl">订单</span><span class="mono">{{ seat.info.order_no }}</span>
+              </div>
+            </template>
+            <div v-if="seat.upcoming?.length" class="pop-upcoming" :class="{ 'pop-upcoming--divider': !!seat.info }">
+              <div class="pop-head pop-head--upcoming">
+                <span class="pop-user pop-user--upcoming">{{ seat.info ? '今日后续预约' : `座位 ${seat.seat_code}` }}</span>
+                <span class="pop-badge b-upcoming">今日稍后有约 {{ seat.upcoming.length }} 笔</span>
+              </div>
+              <div v-for="up in seat.upcoming" :key="up.order_no" class="pop-upcoming-item">
+                <span class="pop-upcoming-time">{{ up.today_hours }}</span>
+                <span>{{ up.user }}</span>
+                <span class="lbl">{{ up.bill_type }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -281,9 +326,64 @@
           </el-descriptions-item>
         </el-descriptions>
       </template>
+      <div v-if="activeSeat && !activeSeat.info" class="dialog-free-banner">
+        <el-tag type="success" size="small">当前空闲</el-tag>
+        <span>可直接为到店同学预约该座位</span>
+      </div>
+      <div v-if="activeSeat?.upcoming?.length" class="dialog-upcoming" :class="{ 'dialog-upcoming--gap': !!activeSeat?.info }">
+        <div class="dialog-upcoming-title">
+          <span>今日稍后预约</span>
+          <el-tag type="primary" size="small" effect="plain">共 {{ activeSeat.upcoming.length }} 笔</el-tag>
+        </div>
+        <el-descriptions
+          v-for="up in activeSeat.upcoming"
+          :key="up.order_no"
+          :column="1"
+          border
+          size="small"
+          class="dialog-upcoming-card"
+        >
+          <el-descriptions-item label="时段">
+            <div class="detail-row">
+              <strong>{{ up.today_hours }}</strong>
+              <el-tag size="small" type="info">{{ up.bill_type }}</el-tag>
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="学员">
+            <div class="detail-row">
+              <span>{{ up.user }}</span>
+              <el-button
+                v-if="up.phone"
+                link
+                type="primary"
+                size="small"
+                @click="copyText(up.phone, '手机号')"
+              >复制手机</el-button>
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="订单号">
+            <div class="detail-row">
+              <span class="mono">{{ up.order_no }}</span>
+              <el-button link type="primary" size="small" @click="goOrder(up.order_no)">查看订单</el-button>
+            </div>
+          </el-descriptions-item>
+        </el-descriptions>
+      </div>
       <template #footer>
         <el-button @click="seatDialogVisible = false">关闭</el-button>
-        <el-button v-if="activeSeat?.info?.order_no" @click="goOrder(activeSeat.info.order_no)">查看订单</el-button>
+        <el-button
+          v-if="activeSeat && activeSeat.state === 'free'"
+          type="primary"
+          @click="goBookSeat(activeSeat)"
+        >代同学预约此座</el-button>
+        <el-button v-if="activeSeat?.info?.order_no" @click="goOrder(activeSeat.info.order_no)">查看订单 / 换座</el-button>
+        <el-button
+          v-if="activeSeat?.info"
+          type="danger"
+          plain
+          :loading="forcingCheckout"
+          @click="forceCheckoutActiveSeat"
+        >强制离座</el-button>
         <el-button
           v-if="activeSeat?.info"
           type="primary"
@@ -308,7 +408,7 @@ import { isHqAdmin } from '../utils/adminAuth'
 const router = useRouter()
 const isMobile = useIsMobile()
 const mobileView = ref<'list' | 'map'>('list')
-const mobileStateFilter = ref<'all' | 'occupied' | 'booked' | 'free'>('all')
+const mobileStateFilter = ref<'all' | 'occupied' | 'booked' | 'upcoming' | 'free'>('all')
 
 const stores = ref<any[]>([])
 const storeId = ref<number | null>(null)
@@ -330,16 +430,34 @@ const seats = computed<any[]>(() =>
 const unplacedSeats = computed<any[]>(() =>
   (data.value?.seats || []).filter((s: any) => s.left_pct == null || s.top_pct == null)
 )
+function isFreeWithUpcoming(seat: any) {
+  return seat?.state === 'free' && Array.isArray(seat?.upcoming) && seat.upcoming.length > 0
+}
+function hasSeatDetail(seat: any) {
+  return !!seat?.info || (Array.isArray(seat?.upcoming) && seat.upcoming.length > 0)
+}
+const upcomingFreeCount = computed<number>(() => {
+  if (typeof data.value?.upcoming_free_seats === 'number') return data.value.upcoming_free_seats
+  return (data.value?.seats || []).filter((s: any) => isFreeWithUpcoming(s)).length
+})
 const allSeats = computed<any[]>(() => {
-  const rank: Record<string, number> = { occupied: 0, booked: 1, free: 2, disabled: 3 }
+  const rank = (s: any) => {
+    if (s.state === 'occupied') return 0
+    if (s.state === 'booked') return 1
+    if (isFreeWithUpcoming(s)) return 2
+    if (s.state === 'free') return 3
+    if (s.state === 'disabled') return 4
+    return 9
+  }
   return [...(data.value?.seats || [])].sort((a: any, b: any) => {
-    const r = (rank[a.state] ?? 9) - (rank[b.state] ?? 9)
+    const r = rank(a) - rank(b)
     if (r !== 0) return r
     return String(a.seat_code || '').localeCompare(String(b.seat_code || ''), 'zh-CN', { numeric: true })
   })
 })
 const filteredMobileSeats = computed<any[]>(() => {
   if (mobileStateFilter.value === 'all') return allSeats.value
+  if (mobileStateFilter.value === 'upcoming') return allSeats.value.filter((s: any) => isFreeWithUpcoming(s))
   return allSeats.value.filter((s: any) => s.state === mobileStateFilter.value)
 })
 
@@ -397,11 +515,95 @@ const remindingId = ref<number | null>(null)
 const seatDialogVisible = ref(false)
 const activeSeat = ref<any>(null)
 const unlocking = ref(false)
+const forcingCheckout = ref(false)
+const doorUnlocking = ref(false)
 
 function openSeatDetail(seat: any) {
-  if (!seat?.info) return
+  if (!seat || seat.state === 'disabled') return
   activeSeat.value = seat
   seatDialogVisible.value = true
+}
+
+function goBookSeat(seat: any) {
+  seatDialogVisible.value = false
+  if (document.fullscreenElement) {
+    void document.exitFullscreen?.()
+  }
+  router.push({
+    path: '/reservations',
+    query: {
+      create: '1',
+      store_id: storeId.value ? String(storeId.value) : undefined,
+      seat_id: String(seat.id),
+    },
+  })
+}
+
+async function resolveActiveReservationId(seat: any): Promise<number | null> {
+  let reservationId = seat?.info?.reservation_id
+  if (!reservationId && seat?.info?.order_no) {
+    const lookup = await http.get('/admin/reservations', {
+      params: { order_no: seat.info.order_no, page: 1, page_size: 1 },
+    })
+    reservationId = lookup.data?.items?.[0]?.id
+  }
+  return reservationId || null
+}
+
+async function forceCheckoutActiveSeat() {
+  const seat = activeSeat.value
+  if (!seat?.info || forcingCheckout.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定将座位 ${seat.seat_code}（${seat.info.user}）强制离座并结束该订单吗？`,
+      '强制离座',
+      { type: 'warning', confirmButtonText: '确认离座', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  forcingCheckout.value = true
+  try {
+    const reservationId = await resolveActiveReservationId(seat)
+    if (!reservationId) {
+      ElMessage.error('未找到关联预约订单，请点击「查看订单」处理')
+      return
+    }
+    const res = await http.post(`/admin/reservations/${reservationId}/force-checkout`)
+    ElMessage.success(res.message || '已强制离座')
+    seatDialogVisible.value = false
+    await load()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || e?.message || '操作失败')
+  } finally {
+    forcingCheckout.value = false
+  }
+}
+
+async function remoteUnlockStoreDoor() {
+  if (!storeId.value || doorUnlocking.value) return
+  doorUnlocking.value = true
+  try {
+    const res = await http.get('/admin/locks', { params: { store_id: storeId.value } })
+    const activeLocks = (res.data || []).filter((l: any) => l.status === 1)
+    if (!activeLocks.length) {
+      ElMessage.warning('当前门店暂无启用的门锁')
+      return
+    }
+    const target = activeLocks[0]
+    await ElMessageBox.confirm(
+      `确定远程打开「${target.lock_name || `门锁 #${target.id}`}」吗？`,
+      '远程开大门',
+      { type: 'warning', confirmButtonText: '确认开门', cancelButtonText: '取消' },
+    )
+    const unlockRes = await http.post(`/admin/locks/${target.id}/remote-unlock`)
+    ElMessage.success(unlockRes.message || '已远程开门')
+  } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.response?.data?.detail || e?.message || '远程开门失败')
+  } finally {
+    doorUnlocking.value = false
+  }
 }
 
 async function copyText(text: string, label: string) {
@@ -642,6 +844,7 @@ onUnmounted(() => {
 .chip .dot.s-occupied { background: #ff6b6b; }
 .chip .dot.s-booked { background: #f5a623; }
 .chip .dot.s-free { background: #7ed957; }
+.chip .dot.s-upcoming { background: #38bdf8; }
 .chip .dot.s-disabled { background: #4b5563; }
 
 .map-wrap { flex: 1; display: flex; justify-content: center; align-items: flex-start; }
@@ -760,6 +963,12 @@ onUnmounted(() => {
 }
 .pop-badge.b-occupied { background: rgba(255,107,107,0.15); color: #ff8080; border: 1px solid #7a1b1b; }
 .pop-badge.b-booked { background: rgba(245,166,35,0.15); color: #ffb84d; border: 1px solid #7a5a10; }
+.pop-badge.b-upcoming { background: rgba(56,189,248,0.15); color: #7dd3fc; border: 1px solid #0369a1; }
+.pop-upcoming--divider { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #2a3444; }
+.pop-head--upcoming { margin-bottom: 6px; padding-bottom: 6px; }
+.pop-user--upcoming { font-size: 13px; color: #7dd3fc; }
+.pop-upcoming-item { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.7; }
+.pop-upcoming-time { color: #7dd3fc; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pop-grid {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -770,6 +979,23 @@ onUnmounted(() => {
 .pop-grid .mono { font-family: 'Consolas', 'Menlo', monospace; font-size: 12px; opacity: 0.85; }
 
 .s-free { background: #1e2a1e; border: 1px solid #2b4a2b; color: #7ed957; }
+.s-free.has-upcoming {
+  background: linear-gradient(180deg, #1b312f, #142228);
+  border: 1px solid #38bdf8;
+  color: #bae6fd;
+}
+.upcoming-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.9);
+  pointer-events: none;
+}
+.upcoming-who { color: #7dd3fc; }
 .s-occupied { background: linear-gradient(180deg, #7a1b1b, #4a0f0f); border: 1px solid #b13d3d; }
 .s-occupied::after {
   content: '';
@@ -833,6 +1059,28 @@ onUnmounted(() => {
 .expire-panel .phone { color: #8b95a1; margin-left: 8px; font-size: 12px; }
 .detail-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .detail-row .mono { font-family: 'Consolas', 'Menlo', monospace; }
+.dialog-free-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f0f9eb;
+  color: #303133;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.dialog-upcoming--gap { margin-top: 14px; }
+.dialog-upcoming-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 8px;
+}
+.dialog-upcoming-card + .dialog-upcoming-card { margin-top: 8px; }
 
 .mobile-controls {
   display: flex;
@@ -902,6 +1150,7 @@ onUnmounted(() => {
 .m-seat-card.ms-occupied { border-left-color: #ff6b6b; }
 .m-seat-card.ms-booked { border-left-color: #f5a623; }
 .m-seat-card.ms-free { border-left-color: #7ed957; }
+.m-seat-card.ms-upcoming { border-left-color: #38bdf8; }
 .m-seat-card.clickable { cursor: pointer; }
 .m-seat-left { min-width: 60px; }
 .m-seat-code { font-size: 16px; font-weight: 700; color: #f5f5f7; }
@@ -915,7 +1164,9 @@ onUnmounted(() => {
 }
 .m-seat-tag.b-occupied { background: rgba(255,107,107,0.18); color: #ff8080; }
 .m-seat-tag.b-booked { background: rgba(245,166,35,0.18); color: #ffb84d; }
+.m-seat-tag.b-upcoming { background: rgba(56,189,248,0.18); color: #7dd3fc; }
 .m-seat-meta { font-size: 12px; color: #9aa5b1; margin-top: 3px; }
+.m-seat-upcoming-note { font-size: 11px; color: #7dd3fc; margin-top: 3px; }
 .m-seat-empty { font-size: 13px; color: #8b95a1; }
 .m-seat-act { font-size: 12px; color: #FFD000; flex-shrink: 0; }
 

@@ -584,5 +584,52 @@ def test_reservation_open_window_store_hours():
     assert not reservation_unlock_allowed(res, datetime(2026, 7, 6, 12, 30, 0))
 
 
+def test_admin_issue_daily_card_default_and_custom_validity(db):
+    from datetime import time
+    from app.models import User
+    from app.services.admin_ops import issue_admin_period_card
+
+    if not db.get(User, 1):
+        db.add(User(id=1, openid="test-openid-1", nickname="测试用户"))
+        db.flush()
+
+    today = date.today()
+    # 默认：单日天卡给 90 天卡面效期，效期内任选 1 天可用
+    card = issue_admin_period_card(db, user_id=1, card_type=CardType.daily, reward_value=1)
+    assert card.start_date == today
+    assert card.end_date == today + timedelta(days=89)
+    assert card.total_sessions == 1
+    tomorrow = today + timedelta(days=1)
+    validate_period_card_for_reservation(
+        db,
+        card,
+        BillType.daily,
+        datetime.combine(tomorrow, time.min),
+        datetime.combine(tomorrow, time(23, 59, 59)),
+        1,
+    )
+
+    # 自定义 3 天效期的单日天卡：仍按单日卡核销，不会误判成必须连约 3 天
+    short_card = issue_admin_period_card(
+        db, user_id=1, card_type=CardType.daily, reward_value=1, valid_days=3
+    )
+    assert short_card.end_date == today + timedelta(days=2)
+    assert short_card.total_sessions == 1
+    validate_period_card_for_reservation(
+        db,
+        short_card,
+        BillType.daily,
+        datetime.combine(tomorrow, time.min),
+        datetime.combine(tomorrow, time(23, 59, 59)),
+        1,
+    )
+
+    # 多日卡自定义 valid_days 小于连续天数时报错
+    with pytest.raises(ValueError, match="有效天数不能小于连续天数"):
+        issue_admin_period_card(
+            db, user_id=1, card_type=CardType.daily, reward_value=3, valid_days=2
+        )
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

@@ -30,8 +30,15 @@ def paid_amount(raw: dict) -> tuple[Decimal | None, str]:
     """
     values = []
     ambiguous = False
+    # 云飞适配器把外层 payAmount 换算成了元（或回退为 dealPrice），
+    # 而 raw_prepare / result 保留了接口原始的分，避免两者混比导致误报不一致。
+    skip_root_pay_amount = (
+        isinstance(raw, dict)
+        and raw.get("platform") == "yunfei"
+        and isinstance(raw.get("raw_prepare"), dict)
+    )
 
-    def visit(node):
+    def visit(node, is_root: bool = False):
         nonlocal ambiguous
         if isinstance(node, str):
             try:
@@ -42,7 +49,7 @@ def paid_amount(raw: dict) -> tuple[Decimal | None, str]:
             return
         if node.get("time_card"):
             ambiguous = True
-        if "payAmount" in node and node["payAmount"] is not None:
+        if not (is_root and skip_root_pay_amount) and "payAmount" in node and node["payAmount"] is not None:
             values.append(node["payAmount"])
         amount = node.get("amount")
         if isinstance(amount, dict) and "pay_amount" in amount and amount["pay_amount"] is not None:
@@ -57,7 +64,7 @@ def paid_amount(raw: dict) -> tuple[Decimal | None, str]:
                 elif items:
                     visit(items[0])
 
-    visit(raw)
+    visit(raw, is_root=True)
     if ambiguous:
         return None, "多券或次卡金额需核对本次核销分摊"
     if not values:

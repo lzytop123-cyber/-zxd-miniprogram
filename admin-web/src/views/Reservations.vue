@@ -4,11 +4,21 @@
       <div class="header-row">
         <span>预约订单</span>
         <div>
-          <el-button type="primary" @click="openCreate">代同学预约</el-button>
+          <el-button type="primary" @click="openCreate()">代同学预约</el-button>
           <el-button @click="load">刷新</el-button>
         </div>
       </div>
     </template>
+
+    <!-- 快捷筛选胶囊 -->
+    <div class="quick-pills">
+      <button type="button" :class="{ active: activeQuick === 'all' }" @click="applyQuick('all')">全部</button>
+      <button type="button" :class="{ active: activeQuick === 'today' }" @click="applyQuick('today')">今日预约</button>
+      <button type="button" :class="{ active: activeQuick === 'tomorrow' }" @click="applyQuick('tomorrow')">明日预约</button>
+      <button type="button" :class="{ active: activeQuick === 'in_use' }" @click="applyQuick('in_use')">使用中</button>
+      <button type="button" :class="{ active: activeQuick === 'unpaid' }" @click="applyQuick('unpaid')">待付款</button>
+      <button type="button" :class="{ active: activeQuick === 'refund_pending' }" @click="applyQuick('refund_pending')">退款待确认</button>
+    </div>
 
     <!-- 手机端快捷搜索栏 -->
     <div v-if="isMobile" class="m-filter-bar">
@@ -77,9 +87,19 @@
           <el-option label="已取消" :value="3" />
         </el-select>
       </el-form-item>
+      <el-form-item label="日期">
+        <el-date-picker
+          v-model="dateRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          style="width:230px"
+          @change="onDateChange"
+        />
+      </el-form-item>
       <el-form-item>
         <el-button type="primary" @click="search">查询</el-button>
-        <el-button @click="filterUnpaid">待付款</el-button>
         <el-button @click="reset">重置</el-button>
       </el-form-item>
     </el-form>
@@ -692,7 +712,16 @@ const filters = reactive<{ keyword: string; seat_code: string; user_id: number |
   pay_status: null,
   status: null,
 })
+const dateRange = ref<[string, string] | null>(null)
+const activeQuick = ref<'all' | 'today' | 'tomorrow' | 'in_use' | 'unpaid' | 'refund_pending' | 'custom'>('all')
 const stores = ref<any[]>([])
+
+function formatIsoDate(d: Date) {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
 
 const createBillTypes = [
   { value: 'hourly', label: '按小时' },
@@ -736,9 +765,21 @@ function resetCreate() {
   createPreview.value = null
 }
 
-function openCreate() {
+function openCreate(opts?: { userId?: number; storeId?: number; seatId?: number }) {
   resetCreate()
+  if (opts?.storeId) {
+    createForm.store_id = opts.storeId
+  } else if (filters.store_id) {
+    createForm.store_id = filters.store_id
+  }
+  if (opts?.seatId) {
+    createForm.seat_id = opts.seatId
+  }
   createVisible.value = true
+  if (opts?.userId) {
+    createForm.keyword = String(opts.userId)
+    void searchUser()
+  }
 }
 
 function clearPreview() {
@@ -831,6 +872,10 @@ async function load() {
     if (filters.pay_status === 'refund_pending') params.refund_pending = true
     else if (typeof filters.pay_status === 'number') params.pay_status = filters.pay_status
     if (filters.status !== null && filters.status !== undefined) params.status = filters.status
+    if (dateRange.value?.length === 2) {
+      params.date_from = dateRange.value[0]
+      params.date_to = dateRange.value[1]
+    }
     const res = await http.get('/admin/reservations', { params })
     if (requestId !== listRequest) return
     list.value = res.data.items || []
@@ -855,6 +900,35 @@ function onPageSizeChange() {
   load()
 }
 
+function onDateChange() {
+  activeQuick.value = 'custom'
+  search()
+}
+
+function applyQuick(kind: 'all' | 'today' | 'tomorrow' | 'in_use' | 'unpaid' | 'refund_pending') {
+  activeQuick.value = kind
+  filters.pay_status = null
+  filters.status = null
+  dateRange.value = null
+  if (kind === 'today') {
+    const d = formatIsoDate(new Date())
+    dateRange.value = [d, d]
+  } else if (kind === 'tomorrow') {
+    const t = new Date()
+    t.setDate(t.getDate() + 1)
+    const d = formatIsoDate(t)
+    dateRange.value = [d, d]
+  } else if (kind === 'in_use') {
+    filters.status = 1
+  } else if (kind === 'unpaid') {
+    filters.pay_status = 0
+    filters.status = 0
+  } else if (kind === 'refund_pending') {
+    filters.pay_status = 'refund_pending'
+  }
+  search()
+}
+
 function reset() {
   filters.keyword = ''
   filters.seat_code = ''
@@ -862,12 +936,8 @@ function reset() {
   filters.store_id = resolveFilterStoreId()
   filters.pay_status = null
   filters.status = null
-  search()
-}
-
-function filterUnpaid() {
-  filters.pay_status = 0
-  filters.status = 0
+  dateRange.value = null
+  activeQuick.value = 'all'
   search()
 }
 
@@ -1320,6 +1390,16 @@ function applyRouteQuery() {
       filters.status = null
     }
   }
+  if (q.create === '1') {
+    const uid = Number(q.user_id || q.userId)
+    const sid = Number(q.store_id || q.storeId)
+    const seatId = Number(q.seat_id || q.seatId)
+    openCreate({
+      userId: uid > 0 ? uid : undefined,
+      storeId: sid > 0 ? sid : undefined,
+      seatId: seatId > 0 ? seatId : undefined,
+    })
+  }
 }
 
 watch(
@@ -1353,6 +1433,32 @@ onUnmounted(() => {
 <style scoped>
 .page-card :deep(.el-card__body) { padding-top: 12px; }
 .header-row { display: flex; justify-content: space-between; align-items: center; }
+.quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.quick-pills button {
+  border: 1px solid #dcdfe6;
+  background: #fff;
+  color: #606266;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.quick-pills button:hover {
+  border-color: #409eff;
+  color: #409eff;
+}
+.quick-pills button.active {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffd000;
+  font-weight: 600;
+}
 .filters { margin-bottom: 4px; }
 .filters :deep(.el-form-item) { margin-bottom: 8px; margin-right: 12px; }
 .tip { margin-bottom: 10px; }

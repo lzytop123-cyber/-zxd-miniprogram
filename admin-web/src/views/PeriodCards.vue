@@ -4,30 +4,80 @@
       <div class="header-row">
         <span>期限卡</span>
         <div class="right">
-          <el-input-number v-model="userId" :min="1" placeholder="用户ID" controls-position="right" style="width:120px" />
-          <el-select v-model="status" clearable placeholder="状态" style="width:100px; margin-left:8px">
-            <el-option label="有效" :value="1" />
-            <el-option label="失效" :value="0" />
+          <el-input
+            v-model="keyword"
+            placeholder="手机号 / 昵称 / 卡名 / 用户ID"
+            clearable
+            style="width:210px"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-select v-model="cardType" clearable placeholder="卡类型" style="width:110px" @change="search">
+            <el-option v-for="t in cardTypes" :key="t.value" :label="t.label" :value="t.value" />
           </el-select>
-          <el-button type="primary" style="margin-left:8px" @click="search">查询</el-button>
-          <el-button type="success" style="margin-left:8px" @click="openIssue">手动发放</el-button>
+          <el-select v-model="statusFilter" clearable placeholder="状态" style="width:120px" @change="search">
+            <el-option label="有效" value="active" />
+            <el-option label="7天内到期" value="expiring" />
+            <el-option label="失效" value="inactive" />
+          </el-select>
+          <el-button type="primary" @click="search">查询</el-button>
+          <el-button @click="resetFilters">重置</el-button>
+          <el-button type="success" @click="openIssue">手动发放</el-button>
         </div>
       </div>
     </template>
 
-    <el-table :data="list" v-loading="loading" stripe>
-      <el-table-column prop="id" label="ID" width="60" />
-      <el-table-column label="用户" width="120">
+    <!-- 手机端卡片列表 -->
+    <div v-if="isMobile" v-loading="loading" class="m-card-list">
+      <div v-for="row in list" :key="row.id" class="m-card">
+        <div class="m-card-head">
+          <div>
+            <div class="m-card-title">{{ row.card_name }}</div>
+            <div class="m-card-sub">{{ row.user_nickname || '-' }} · ID {{ row.user_id }}<span v-if="row.user_phone"> · {{ row.user_phone }}</span></div>
+          </div>
+          <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small">
+            {{ row.status === 1 ? '有效' : '失效' }}
+          </el-tag>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-field">
+            <span class="k">类型 / 来源</span>
+            <span class="v">{{ cardTypeLabel(row.card_type) }} · {{ sourceLabel(row.source) }}</span>
+          </div>
+          <div class="m-card-field">
+            <span class="k">余量</span>
+            <span class="v">
+              <template v-if="row.remaining_hours != null">{{ row.remaining_hours }}h<span v-if="row.total_hours != null"> / {{ row.total_hours }}h</span></template>
+              <template v-else-if="row.remaining_sessions != null">{{ row.remaining_sessions }}次</template>
+              <template v-else>-</template>
+            </span>
+          </div>
+          <div class="m-card-field full">
+            <span class="k">有效期</span>
+            <span class="v">{{ row.validity_range || formatValidityRange(row) }}<span v-if="validityHint(row)" class="sub"> · {{ validityHint(row) }}</span></span>
+          </div>
+        </div>
+        <div class="m-card-actions">
+          <el-button size="small" type="primary" plain @click="openEdit(row)">运维</el-button>
+          <el-button v-if="row.status === 1" size="small" type="danger" plain @click="revoke(row)">作废</el-button>
+        </div>
+      </div>
+      <div v-if="!loading && !list.length" class="m-empty">暂无期限卡</div>
+    </div>
+
+    <el-table v-else :data="list" v-loading="loading" stripe>
+      <el-table-column prop="id" label="ID" width="66" />
+      <el-table-column label="用户" min-width="140">
         <template #default="{ row }">
           <div>{{ row.user_nickname || '-' }}</div>
-          <div class="sub">ID {{ row.user_id }}</div>
+          <div class="sub">ID {{ row.user_id }}<span v-if="row.user_phone"> · {{ row.user_phone }}</span></div>
         </template>
       </el-table-column>
-      <el-table-column prop="card_name" label="卡名称" min-width="140" />
-      <el-table-column label="类型" width="100">
+      <el-table-column prop="card_name" label="卡名称" min-width="150" show-overflow-tooltip />
+      <el-table-column label="类型" width="90">
         <template #default="{ row }">{{ cardTypeLabel(row.card_type) }}</template>
       </el-table-column>
-      <el-table-column label="余量" width="140">
+      <el-table-column label="余量" width="120">
         <template #default="{ row }">
           <span v-if="row.remaining_hours != null">{{ row.remaining_hours }}小时</span>
           <span v-if="row.total_hours != null" class="sub"> / 共{{ row.total_hours }}h</span>
@@ -35,7 +85,7 @@
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="有效期" min-width="260">
+      <el-table-column label="有效期" min-width="230">
         <template #default="{ row }">
           <div>{{ row.validity_range || formatValidityRange(row) }}</div>
           <div v-if="row.face_validity_days || row.period_pass_days" class="sub">
@@ -47,18 +97,20 @@
           <div v-else-if="validityHint(row)" class="sub">{{ validityHint(row) }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="来源" width="90">
+      <el-table-column label="来源" width="105">
         <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
       </el-table-column>
-      <el-table-column prop="status" label="状态" width="80">
+      <el-table-column prop="status" label="状态" width="76">
         <template #default="{ row }">
           <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small">
             {{ row.status === 1 ? '有效' : '失效' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="created_at" label="发放时间" width="170" />
-      <el-table-column label="操作" width="160" :fixed="isMobile ? false : 'right'">
+      <el-table-column label="发放时间" width="165">
+        <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="125" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">运维</el-button>
           <el-button v-if="row.status === 1" link type="danger" @click="revoke(row)">作废</el-button>
@@ -67,12 +119,36 @@
     </el-table>
 
     <div class="pager">
-      <el-pagination v-model:current-page="page" :total="total" layout="total, prev, pager, next" @current-change="load" />
+      <el-pagination
+        v-model:current-page="page"
+        :total="total"
+        :layout="isMobile ? 'prev, pager, next' : 'total, prev, pager, next'"
+        @current-change="load"
+      />
     </div>
 
-    <el-dialog v-model="issueVisible" title="手动发放期限卡" width="520px">
+    <el-dialog v-model="issueVisible" title="手动发放期限卡" :width="isMobile ? '94%' : '520px'">
       <el-form :model="issueForm" label-width="100px">
-        <el-form-item label="用户ID"><el-input-number v-model="issueForm.user_id" :min="1" style="width:100%" /></el-form-item>
+        <el-form-item label="选择学员">
+          <el-select
+            v-model="issueForm.user_id"
+            filterable
+            remote
+            reserve-keyword
+            clearable
+            placeholder="输入手机号 / 昵称 / 用户ID 搜索"
+            :remote-method="searchUsers"
+            :loading="userSearching"
+            style="width:100%"
+          >
+            <el-option
+              v-for="u in userOptions"
+              :key="u.id"
+              :label="`${u.nickname || '未命名'} (${u.phone || '无手机'} · ID ${u.id})`"
+              :value="u.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="门店ID"><el-input-number v-model="issueForm.store_id" :min="1" style="width:100%" /></el-form-item>
         <el-form-item label="卡类型">
           <el-select v-model="issueForm.card_type" style="width:100%">
@@ -81,7 +157,11 @@
         </el-form-item>
         <el-form-item label="数值">
           <el-input-number v-model="issueForm.reward_value" :min="1" style="width:100%" />
-          <div class="hint">小时卡=小时数；次卡=次数；天/周/月/季/夜读=天数（卡面效期与须一次约满天数相同）</div>
+          <div class="hint">小时卡=小时数；次卡=次数；天卡=使用天数（填1为单日卡，默认90天内任选1天使用）；周/月/季/夜读=连约天数</div>
+        </el-form-item>
+        <el-form-item label="有效天数">
+          <el-input-number v-model="issueForm.valid_days" :min="1" placeholder="留空按默认" style="width:100%" />
+          <div class="hint">可选，从今日起算的卡面有效期天数；留空时单日天卡默认 90 天，其余按默认规则</div>
         </el-form-item>
         <el-form-item label="卡名称"><el-input v-model="issueForm.card_name" placeholder="可选" /></el-form-item>
         <el-form-item label="备注"><el-input v-model="issueForm.remark" placeholder="可选" /></el-form-item>
@@ -143,8 +223,11 @@ const loading = ref(false)
 const submitting = ref(false)
 const page = ref(1)
 const total = ref(0)
-const userId = ref<number | null>(null)
-const status = ref<number | null>(null)
+const keyword = ref('')
+const cardType = ref<string | null>(null)
+const statusFilter = ref<string | null>(null)
+const userOptions = ref<any[]>([])
+const userSearching = ref(false)
 
 const issueVisible = ref(false)
 const editVisible = ref(false)
@@ -154,6 +237,7 @@ const issueForm = reactive({
   store_id: null as number | null,
   card_type: 'hourly',
   reward_value: 4,
+  valid_days: null as number | null,
   card_name: '',
   remark: '',
 })
@@ -208,6 +292,26 @@ function validityHint(row: any) {
 
 const route = useRoute()
 
+function formatDateTime(v?: string | null) {
+  if (!v) return '-'
+  return String(v).replace('T', ' ').slice(0, 16)
+}
+
+async function searchUsers(q: string) {
+  userSearching.value = true
+  try {
+    const res = await http.get('/admin/users', {
+      params: { keyword: (q || '').trim() || undefined, page: 1, page_size: 20 },
+    })
+    const parsed = parsePageResult(res)
+    userOptions.value = parsed.items || []
+  } catch {
+    userOptions.value = []
+  } finally {
+    userSearching.value = false
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -216,8 +320,11 @@ async function load() {
       page_size: 20,
       ...workingStoreParams(),
     }
-    if (userId.value) params.user_id = userId.value
-    if (status.value !== null && status.value !== undefined) params.status = status.value
+    if (keyword.value.trim()) params.keyword = keyword.value.trim()
+    if (cardType.value) params.card_type = cardType.value
+    if (statusFilter.value === 'active') params.status = 1
+    else if (statusFilter.value === 'inactive') params.status = 0
+    else if (statusFilter.value === 'expiring') params.expiring_days = 7
     const res = await http.get('/admin/period-cards', { params })
     const pageData = parsePageResult(res)
     list.value = pageData.items
@@ -233,15 +340,28 @@ async function load() {
 
 function search() { page.value = 1; load() }
 
-function openIssue() {
-  issueForm.user_id = userId.value
+function resetFilters() {
+  keyword.value = ''
+  cardType.value = null
+  statusFilter.value = null
+  page.value = 1
+  load()
+}
+
+function openIssue(preselectUserId?: number) {
+  const targetUid = typeof preselectUserId === 'number' && preselectUserId > 0
+    ? preselectUserId
+    : (/^\d+$/.test(keyword.value.trim()) ? Number(keyword.value.trim()) : null)
+  issueForm.user_id = targetUid
   issueForm.store_id = resolveFilterStoreId()
+  issueForm.valid_days = null
   issueVisible.value = true
+  void searchUsers(targetUid ? String(targetUid) : '')
 }
 
 async function submitIssue() {
   if (!issueForm.user_id) {
-    ElMessage.warning('请填写用户ID')
+    ElMessage.warning('请选择学员')
     return
   }
   submitting.value = true
@@ -251,6 +371,7 @@ async function submitIssue() {
       store_id: issueForm.store_id || undefined,
       card_type: issueForm.card_type,
       reward_value: issueForm.reward_value,
+      valid_days: issueForm.valid_days || undefined,
       card_name: issueForm.card_name || undefined,
       remark: issueForm.remark || undefined,
     })
@@ -305,9 +426,15 @@ async function revoke(row: any) {
 
 let offWorkingStore: (() => void) | undefined
 onMounted(() => {
-  const q = route.query.userId
-  if (q) userId.value = Number(q)
+  const qUser = route.query.userId || route.query.user_id
+  if (qUser) keyword.value = String(qUser)
+  if (route.query.expiring === '1' || route.query.expiring_days) {
+    statusFilter.value = 'expiring'
+  }
   load()
+  if (route.query.issue === '1' && qUser) {
+    openIssue(Number(qUser))
+  }
   offWorkingStore = onWorkingStoreChange(() => { page.value = 1; load() })
 })
 onUnmounted(() => offWorkingStore?.())
@@ -315,8 +442,20 @@ onUnmounted(() => offWorkingStore?.())
 
 <style scoped>
 .header-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
-.right { display: flex; align-items: center; flex-wrap: wrap; }
+.right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sub { font-size: 12px; color: #999; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
 .hint { font-size: 12px; color: #999; margin-top: 4px; }
+.m-card-list { display: flex; flex-direction: column; gap: 10px; }
+.m-card { border: 1px solid #ebeef5; border-radius: 10px; padding: 12px; background: #fff; }
+.m-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.m-card-title { font-size: 14px; font-weight: 600; color: #303133; }
+.m-card-sub { font-size: 12px; color: #909399; margin-top: 2px; }
+.m-card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 12px; }
+.m-card-field { display: flex; flex-direction: column; gap: 2px; }
+.m-card-field.full { grid-column: 1 / -1; }
+.m-card-field .k { color: #909399; }
+.m-card-field .v { color: #303133; }
+.m-card-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #f2f3f5; }
+.m-empty { text-align: center; padding: 32px 0; color: #909399; font-size: 13px; }
 </style>

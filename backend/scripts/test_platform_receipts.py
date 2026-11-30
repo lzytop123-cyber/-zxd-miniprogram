@@ -167,3 +167,33 @@ class PlatformReceiptsTests(unittest.TestCase):
         self.assertEqual(self.client.post("/admin/receipts/sync").status_code, 401)
         self.assertEqual(self.client.get("/admin/receipts/platform-review").status_code, 401)
         self.assertEqual(self.confirm(order).status_code, 401)
+
+    def test_yunfei_normalized_yuan_does_not_conflict_with_raw_fen(self):
+        # 云飞外层 payAmount 为元（329.0），raw_prepare 与 result 内为分（32900）
+        self.order(
+            "meituan",
+            raw={
+                "platform": "yunfei",
+                "receipt_channel": "meituan",
+                "payAmount": 329.0,
+                "deal_price": 329.0,
+                "raw_prepare": {"payAmount": 32900, "dealPrice": 329.0},
+                "result": '{"payAmount": 32900}',
+            },
+            deal_price=Decimal("329.00"),
+        )
+        # 若云飞 raw_prepare 无 payAmount，仅外层由 dealPrice 回退的 payAmount，不得自动入账
+        self.order(
+            "meituan",
+            raw={
+                "platform": "yunfei",
+                "receipt_channel": "meituan",
+                "payAmount": 19.0,
+                "deal_price": 19.0,
+                "raw_prepare": {"result": [{"dealPrice": 19.0}]},
+            },
+            deal_price=Decimal("19.00"),
+        )
+        self.sync_platforms()
+        self.assertEqual(self.summary(9)["month"]["received"], "329.00")
+        self.assertEqual(self.pending()["total"], 1)

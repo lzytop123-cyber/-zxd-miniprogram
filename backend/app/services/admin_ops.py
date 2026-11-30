@@ -121,6 +121,7 @@ def issue_admin_period_card(
     card_type: CardType,
     reward_value: int,
     store_id: int | None = None,
+    valid_days: int | None = None,
     card_name: str | None = None,
     remark: str | None = None,
 ) -> PeriodCard:
@@ -130,6 +131,8 @@ def issue_admin_period_card(
     reward_type = CARD_TYPE_TO_REWARD.get(card_type)
     if not reward_type:
         raise ValueError("不支持的卡类型")
+    if valid_days is not None and valid_days < 1:
+        raise ValueError("有效天数须大于 0")
 
     label = card_name or CARD_TYPE_LABELS.get(card_type, card_type.value)
     mapping = SimpleNamespace(
@@ -150,14 +153,23 @@ def issue_admin_period_card(
     )
     if remark:
         card.remark = remark
-    # 门店发放：天/周/月/季卡的「数值」= 卡面天数，并作为须一次约满的连续天数
-    # （团购月卡仍走 issue_period_card 默认：长效期 + 固定连约天数，不受影响）
+    # 门店发放：
+    # - 单日天卡（reward_value == 1）：默认保留 issue_period_card 的 90 天卡面效期，
+    #   效期内任选 1 天使用；若显式传入 valid_days 则按 valid_days 设置效期。
+    # - 多日天卡及周/月/季/夜读卡：「数值」作为须一次约满的连续天数，未传 valid_days 时
+    #   卡面效期等于该天数，传入 valid_days 时卡面效期按 valid_days 设置（不得小于连续天数）。
     if card_type in _ADMIN_DAY_BASED_TYPES and reward_value > 0:
-        _set_card_validity(card, date.today(), reward_value)
-        if card_type == CardType.daily and reward_value == 1:
-            card.total_sessions = None
-        else:
-            card.total_sessions = reward_value
+        is_single_day = card_type == CardType.daily and reward_value == 1
+        card.total_sessions = 1 if is_single_day else reward_value
+        base_date = card.start_date or date.today()
+        if valid_days is not None:
+            if not is_single_day and valid_days < reward_value:
+                raise ValueError(f"有效天数不能小于连续天数（{reward_value} 天）")
+            _set_card_validity(card, base_date, valid_days)
+        elif not is_single_day:
+            _set_card_validity(card, base_date, reward_value)
+    elif valid_days is not None:
+        _set_card_validity(card, card.start_date or date.today(), valid_days)
     return card
 
 

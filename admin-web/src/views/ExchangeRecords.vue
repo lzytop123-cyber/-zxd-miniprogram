@@ -69,46 +69,90 @@
           <span class="month-sum">本月核销 ¥{{ monthAmount }}（{{ monthCount }} 笔）</span>
         </div>
         <div class="right">
-          <el-input-number v-model="userId" :min="1" controls-position="right" style="width:120px" />
-          <el-select v-model="status" clearable placeholder="状态" style="width:110px; margin-left:8px">
+          <el-input
+            v-model="keyword"
+            placeholder="手机号 / 昵称 / 券码 / 商品"
+            clearable
+            style="width:220px"
+            @keyup.enter="search"
+            @clear="search"
+          />
+          <el-select v-model="status" clearable placeholder="状态" style="width:110px" @change="search">
             <el-option label="已核销" value="verified" />
             <el-option label="待处理" value="pending" />
             <el-option label="已退款" value="refunded" />
           </el-select>
-          <el-button style="margin-left:8px" @click="backfillPrices" :loading="backfilling">回填金额</el-button>
-          <el-button type="primary" style="margin-left:8px" @click="search">查询</el-button>
+          <el-button @click="backfillPrices" :loading="backfilling">回填金额</el-button>
+          <el-button type="primary" @click="search">查询</el-button>
         </div>
       </div>
     </template>
 
-    <el-table :data="list" v-loading="loading" stripe>
-      <el-table-column prop="id" label="ID" width="60" />
-      <el-table-column label="用户" width="120">
+    <!-- 手机端卡片列表 -->
+    <div v-if="isMobile" v-loading="loading" class="m-card-list">
+      <div v-for="row in list" :key="row.id" class="m-card">
+        <div class="m-card-head">
+          <div>
+            <div class="m-card-title">{{ row.deal_name || '-' }}</div>
+            <div class="m-card-sub">{{ row.user_nickname || '-' }} · ID {{ row.user_id }}<span v-if="row.user_phone"> · {{ row.user_phone }}</span></div>
+          </div>
+          <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-field">
+            <span class="k">券码</span>
+            <span class="v mono">{{ row.coupon_code || '-' }}</span>
+          </div>
+          <div class="m-card-field">
+            <span class="k">参考价</span>
+            <span class="v">{{ row.deal_price != null ? `¥${row.deal_price}` : '—' }}</span>
+          </div>
+          <div class="m-card-field full">
+            <span class="k">核销时间</span>
+            <span class="v">{{ formatDateTime(row.verified_at || row.created_at) }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="!loading && !list.length" class="m-empty">暂无兑换记录</div>
+    </div>
+
+    <el-table v-else :data="list" v-loading="loading" stripe>
+      <el-table-column prop="id" label="ID" width="64" />
+      <el-table-column label="用户" min-width="140">
         <template #default="{ row }">
           <div>{{ row.user_nickname || '-' }}</div>
-          <div class="sub">ID {{ row.user_id }}</div>
+          <div class="sub">ID {{ row.user_id }}<span v-if="row.user_phone"> · {{ row.user_phone }}</span></div>
         </template>
       </el-table-column>
-      <el-table-column prop="deal_name" label="商品" min-width="160" />
-      <el-table-column prop="coupon_code" label="券码" width="140" />
-      <el-table-column prop="deal_type" label="类型" width="100" />
-      <el-table-column label="返回价" width="100">
+      <el-table-column prop="deal_name" label="商品" min-width="170" show-overflow-tooltip />
+      <el-table-column prop="coupon_code" label="券码" width="150" show-overflow-tooltip />
+      <el-table-column prop="deal_type" label="类型" width="95" />
+      <el-table-column label="参考价" width="95">
         <template #default="{ row }">
           <span v-if="row.deal_price != null">¥{{ row.deal_price }}</span>
           <span v-else class="sub">—</span>
         </template>
       </el-table-column>
-      <el-table-column prop="status" label="状态" width="90">
+      <el-table-column prop="status" label="状态" width="88">
         <template #default="{ row }">
-          <el-tag :type="row.status === 'verified' ? 'success' : 'info'" size="small">{{ row.status }}</el-tag>
+          <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="verified_at" label="核销时间" width="170" />
-      <el-table-column prop="created_at" label="创建时间" width="170" />
+      <el-table-column label="核销时间" width="160">
+        <template #default="{ row }">{{ formatDateTime(row.verified_at) }}</template>
+      </el-table-column>
+      <el-table-column label="创建时间" width="160">
+        <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
+      </el-table-column>
     </el-table>
 
     <div class="pager">
-      <el-pagination v-model:current-page="page" :total="total" layout="total, prev, pager, next" @current-change="load" />
+      <el-pagination
+        v-model:current-page="page"
+        :total="total"
+        :layout="isMobile ? 'prev, pager, next' : 'total, prev, pager, next'"
+        @current-change="load"
+      />
     </div>
   </el-card>
 </template>
@@ -118,13 +162,15 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import http from '../api/http'
+import { useIsMobile } from '../composables/useIsMobile'
 import { onWorkingStoreChange, workingStoreParams } from '../utils/workingStore'
 
+const isMobile = useIsMobile()
 const list = ref<any[]>([])
 const loading = ref(false)
 const page = ref(1)
 const total = ref(0)
-const userId = ref<number | null>(null)
+const keyword = ref('')
 const status = ref<string | null>(null)
 const monthAmount = ref(0)
 const monthCount = ref(0)
@@ -132,6 +178,19 @@ const backfilling = ref(false)
 const statsRange = ref('month')
 const stats = ref<any>({})
 const statsLoading = ref(false)
+
+function statusLabel(s: string) {
+  return ({ verified: '已核销', pending: '待处理', refunded: '已退款' } as Record<string, string>)[s] || s
+}
+function statusTagType(s: string) {
+  if (s === 'verified') return 'success'
+  if (s === 'refunded') return 'danger'
+  return 'warning'
+}
+function formatDateTime(v?: string | null) {
+  if (!v) return '-'
+  return String(v).replace('T', ' ').slice(0, 16)
+}
 
 async function loadStats() {
   statsLoading.value = true
@@ -153,7 +212,7 @@ async function load() {
       page_size: 20,
       ...workingStoreParams(),
     }
-    if (userId.value) params.user_id = userId.value
+    if (keyword.value.trim()) params.keyword = keyword.value.trim()
     if (status.value) params.status = status.value
     const res = await http.get('/admin/exchange-records', { params })
     list.value = res.data.items
@@ -200,10 +259,25 @@ onUnmounted(() => offWorkingStore?.())
 .header-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .title-block { display: flex; align-items: baseline; gap: 12px; }
 .month-sum { font-size: 13px; color: #67c23a; font-weight: 600; }
-.right { display: flex; align-items: center; }
+.right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sub { font-size: 12px; color: #999; }
+.mono { font-family: 'Consolas', 'Menlo', monospace; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
 .stat-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+@media (max-width: 768px) {
+  .stat-grid { grid-template-columns: repeat(2, 1fr); }
+}
+.m-card-list { display: flex; flex-direction: column; gap: 10px; }
+.m-card { border: 1px solid #ebeef5; border-radius: 10px; padding: 12px; background: #fff; }
+.m-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.m-card-title { font-size: 14px; font-weight: 600; color: #303133; }
+.m-card-sub { font-size: 12px; color: #909399; margin-top: 2px; }
+.m-card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 12px; }
+.m-card-field { display: flex; flex-direction: column; gap: 2px; }
+.m-card-field.full { grid-column: 1 / -1; }
+.m-card-field .k { color: #909399; }
+.m-card-field .v { color: #303133; word-break: break-all; }
+.m-empty { text-align: center; padding: 32px 0; color: #909399; font-size: 13px; }
 .stat-tile { padding: 14px 16px; border-radius: 8px; background: #f5f7fa; border-left: 4px solid #dcdfe6; }
 .stat-tile.meituan { border-left-color: #ffd100; }
 .stat-tile.douyin { border-left-color: #000; }

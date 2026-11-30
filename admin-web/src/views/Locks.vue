@@ -43,8 +43,15 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160">
+      <el-table-column label="操作" width="210">
         <template #default="{ row }">
+          <el-button
+            v-if="row.status === 1"
+            link
+            type="success"
+            :loading="unlockingId === row.id"
+            @click="remoteUnlockLock(row)"
+          >远程开门</el-button>
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="primary" @click="refreshBattery(row.id)">刷新电量</el-button>
         </template>
@@ -76,7 +83,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api/http'
 import { onWorkingStoreChange, resolveFilterStoreId } from '../utils/workingStore'
 
@@ -86,6 +93,28 @@ const alerts = ref<any[]>([])
 const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
 const storeFilter = ref<number | null>(null)
+const unlockingId = ref<number | null>(null)
+
+async function remoteUnlockLock(row: any) {
+  try {
+    await ElMessageBox.confirm(
+      `确定远程打开「${row.lock_name || `门锁 #${row.id}`}」吗？`,
+      '远程开大门',
+      { type: 'warning', confirmButtonText: '确认开门', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  unlockingId.value = row.id
+  try {
+    const res = await http.post(`/admin/locks/${row.id}/remote-unlock`)
+    ElMessage.success(res.message || '已远程开门')
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || e?.message || '远程开门失败')
+  } finally {
+    unlockingId.value = null
+  }
+}
 
 const form = reactive({
   store_id: 1,

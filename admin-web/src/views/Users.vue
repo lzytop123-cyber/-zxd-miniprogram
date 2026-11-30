@@ -128,6 +128,11 @@
           <el-descriptions-item label="邀请码">{{ detail.invite_code || '-' }}</el-descriptions-item>
         </el-descriptions>
 
+        <div class="drawer-quick-actions">
+          <el-button type="success" size="small" @click="goIssueCard">给 TA 发期限卡</el-button>
+          <el-button type="primary" size="small" @click="goCreateReservation">代 TA 预约座位</el-button>
+        </div>
+
         <el-tabs v-model="detailTab" class="detail-tabs">
           <el-tab-pane label="余额调整" name="balance">
             <div class="section-title">调整余额</div>
@@ -343,7 +348,14 @@ async function loadOverview() {
 
 function goIssueCard() {
   if (!detail.value) return
-  router.push({ path: '/period-cards', query: { userId: String(detail.value.id) } })
+  showDetail.value = false
+  router.push({ path: '/period-cards', query: { userId: String(detail.value.id), issue: '1' } })
+}
+
+function goCreateReservation() {
+  if (!detail.value) return
+  showDetail.value = false
+  router.push({ path: '/reservations', query: { create: '1', user_id: String(detail.value.id) } })
 }
 
 function goHandleOrder(orderNo: string) {
@@ -444,6 +456,7 @@ onMounted(async () => {
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
 .section-title { margin: 20px 0 12px; font-weight: 700; }
 .detail-tabs { margin-top: 16px; }
+.drawer-quick-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .tab-actions { margin-bottom: 12px; }
 .hint { font-size: 12px; color: #999; margin-top: 8px; }
 .danger-zone {

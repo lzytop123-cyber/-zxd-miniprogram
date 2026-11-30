@@ -208,6 +208,8 @@ def admin_reservations(
     user_id: int | None = None,
     seat_code: str | None = None,
     keyword: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
@@ -257,6 +259,18 @@ def admin_reservations(
                 Reservation.user_id.in_(matched_user_ids),
             )
         )
+    if date_from and date_from.strip():
+        try:
+            d_from = date.fromisoformat(date_from.strip())
+            query = query.where(Reservation.end_time >= datetime.combine(d_from, datetime.min.time()))
+        except ValueError:
+            pass
+    if date_to and date_to.strip():
+        try:
+            d_to = date.fromisoformat(date_to.strip())
+            query = query.where(Reservation.start_time < datetime.combine(d_to + timedelta(days=1), datetime.min.time()))
+        except ValueError:
+            pass
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.scalars(
         query.order_by(Reservation.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
@@ -1858,6 +1872,9 @@ def list_period_cards_admin(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     user_id: int | None = None,
+    keyword: str | None = None,
+    card_type: str | None = None,
+    expiring_days: int | None = Query(None, ge=1, le=90),
     status: int | None = None,
     store_id: int | None = None,
     admin: AdminUser = Depends(get_current_admin),
@@ -1869,7 +1886,33 @@ def list_period_cards_admin(
         query = query.where(PeriodCard.store_id == store_id)
     if user_id:
         query = query.where(PeriodCard.user_id == user_id)
-    if status is not None:
+    if keyword and keyword.strip():
+        kw = keyword.strip()
+        user_conds = [User.phone.contains(kw), User.nickname.contains(kw)]
+        if kw.isdigit():
+            user_conds.append(User.id == int(kw))
+        matched_user_ids = select(User.id).where(or_(*user_conds))
+        card_conds = [
+            PeriodCard.user_id.in_(matched_user_ids),
+            PeriodCard.card_name.contains(kw),
+        ]
+        if kw.isdigit():
+            card_conds.append(PeriodCard.user_id == int(kw))
+        query = query.where(or_(*card_conds))
+    if card_type:
+        try:
+            query = query.where(PeriodCard.card_type == CardType(card_type))
+        except ValueError:
+            pass
+    if expiring_days is not None:
+        today = date.today()
+        query = query.where(
+            PeriodCard.status == 1,
+            PeriodCard.end_date.is_not(None),
+            PeriodCard.end_date >= today,
+            PeriodCard.end_date <= today + timedelta(days=expiring_days),
+        )
+    elif status is not None:
         query = query.where(PeriodCard.status == status)
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.scalars(
@@ -1894,6 +1937,7 @@ class AdminIssuePeriodCardRequest(BaseModel):
     card_type: str
     reward_value: int = 1
     store_id: int | None = None
+    valid_days: int | None = None
     card_name: str | None = None
     remark: str | None = None
 
@@ -1929,6 +1973,7 @@ def issue_period_card_admin(
             card_type=card_type,
             reward_value=body.reward_value,
             store_id=store_id,
+            valid_days=body.valid_days,
             card_name=body.card_name,
             remark=body.remark,
         )
@@ -2158,6 +2203,7 @@ def list_exchange_records_admin(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     user_id: int | None = None,
+    keyword: str | None = None,
     status: str | None = None,
     store_id: int | None = None,
     admin: AdminUser = Depends(get_current_admin),
@@ -2169,6 +2215,20 @@ def list_exchange_records_admin(
         query = query.where(MeituanOrder.store_id == store_id)
     if user_id:
         query = query.where(MeituanOrder.user_id == user_id)
+    if keyword and keyword.strip():
+        kw = keyword.strip()
+        user_conds = [User.phone.contains(kw), User.nickname.contains(kw)]
+        if kw.isdigit():
+            user_conds.append(User.id == int(kw))
+        matched_user_ids = select(User.id).where(or_(*user_conds))
+        order_conds = [
+            MeituanOrder.user_id.in_(matched_user_ids),
+            MeituanOrder.coupon_code.contains(kw),
+            MeituanOrder.deal_name.contains(kw),
+        ]
+        if kw.isdigit():
+            order_conds.append(MeituanOrder.user_id == int(kw))
+        query = query.where(or_(*order_conds))
     if status:
         query = query.where(MeituanOrder.status == status)
     total = db.scalar(select(func.count()).select_from(query.subquery()))
@@ -2176,17 +2236,17 @@ def list_exchange_records_admin(
         query.order_by(MeituanOrder.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
     ).all()
     month_start = datetime.combine(date.today().replace(day=1), datetime.min.time())
+    month_conds = [
+        MeituanOrder.status == MeituanOrderStatus.verified,
+        MeituanOrder.verified_at >= month_start,
+    ]
+    if store_id:
+        month_conds.append(MeituanOrder.store_id == store_id)
     month_verify_amount = db.scalar(
-        select(func.coalesce(func.sum(MeituanOrder.deal_price), 0)).where(
-            MeituanOrder.status == MeituanOrderStatus.verified,
-            MeituanOrder.verified_at >= month_start,
-        )
+        select(func.coalesce(func.sum(MeituanOrder.deal_price), 0)).where(*month_conds)
     )
     month_verify_count = db.scalar(
-        select(func.count()).where(
-            MeituanOrder.status == MeituanOrderStatus.verified,
-            MeituanOrder.verified_at >= month_start,
-        )
+        select(func.count()).where(*month_conds)
     ) or 0
     items = []
     for row in rows:
@@ -2195,6 +2255,7 @@ def list_exchange_records_admin(
             "id": row.id,
             "user_id": row.user_id,
             "user_nickname": user.nickname if user else None,
+            "user_phone": user.phone if user else None,
             "coupon_code": row.coupon_code,
             "deal_name": row.deal_name,
             "deal_type": row.deal_type,

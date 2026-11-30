@@ -475,3 +475,67 @@ async def refresh_battery(
     lock.battery_level = int(level)
     db.commit()
     return ResponseModel(data={"battery_level": lock.battery_level})
+
+
+@router.post("/admin/locks/{lock_id}/remote-unlock", response_model=ResponseModel)
+async def admin_unlock_lock(
+    lock_id: int,
+    admin=Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """店长/管理员直接远程开门（不依赖订单，适用于保洁/维修/新客参观等场景）。"""
+    from app.services.admin_audit import log_admin_action
+    from app.services.business import TTLockService
+
+    if not settings.ttlock_remote_unlock_enabled:
+        raise HTTPException(status_code=400, detail="门店门锁未启用远程开门")
+    lock = db.get(BleLock, lock_id)
+    if not lock:
+        raise HTTPException(status_code=404, detail="门锁不存在")
+    assert_store_access(admin, lock.store_id)
+    if lock.status != 1:
+        raise HTTPException(status_code=400, detail="门锁已停用")
+
+    ttlock_id = str(lock.lock_id or "").strip()
+    if not ttlock_id:
+        raise HTTPException(status_code=400, detail="门锁未配置通通锁 ID")
+    try:
+        if ttlock_id.startswith("mock_"):
+            result = {"mock": True}
+        else:
+            result = await TTLockService.remote_unlock(ttlock_id)
+    except Exception as e:
+        logger.warning("admin remote_unlock lock_id=%s failed: %s", ttlock_id, e)
+        db.add(
+            DoorLog(
+                lock_id=lock.id,
+                user_id=None,
+                reservation_id=None,
+                open_type=OpenType.remote,
+                result=0,
+                fail_reason=f"管理员远程开门失败: {e}"[:200],
+            )
+        )
+        db.commit()
+        raise HTTPException(status_code=502, detail=f"远程开门失败：{e}") from e
+
+    db.add(
+        DoorLog(
+            lock_id=lock.id,
+            user_id=None,
+            reservation_id=None,
+            open_type=OpenType.remote,
+            result=1,
+            fail_reason=f"管理员({getattr(admin, 'username', 'admin')})远程开门"[:200],
+        )
+    )
+    log_admin_action(
+        db,
+        admin,
+        "remote_unlock_lock",
+        target_type="ble_lock",
+        target_id=lock.id,
+        detail={"lock_name": lock.lock_name, "store_id": lock.store_id},
+    )
+    db.commit()
+    return ResponseModel(message=f"{lock.lock_name or '门锁'} 已远程开门", data={"result": result, "lock_name": lock.lock_name})

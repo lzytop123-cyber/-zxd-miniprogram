@@ -216,6 +216,36 @@ def admin_stats_todos(
     active_announcements = db.scalar(
         select(func.count()).where(SystemAnnouncement.is_active == 1)
     ) or 0
+    # 7 天内到期的有效期限卡（便于跟进续费）
+    today_d = date.today()
+    exp_q = [
+        PeriodCard.status == 1,
+        PeriodCard.end_date.is_not(None),
+        PeriodCard.end_date >= today_d,
+        PeriodCard.end_date <= today_d + timedelta(days=7),
+    ]
+    if sid:
+        exp_q.append(PeriodCard.store_id == sid)
+    expiring_cards = db.scalar(select(func.count()).where(*exp_q)) or 0
+    # 待核对收款/核销（缺收款日期 + 退款待核实 + 平台核销待核对）
+    receipts_to_review = 0
+    try:
+        from app.models.receipts import Receipt
+        from app.services import platform_receipts as platform_svc
+
+        missing_q = [Receipt.received_on.is_(None)]
+        refund_q = [Receipt.source_refunded == True]  # noqa: E712
+        if sid:
+            missing_q.append(Receipt.store_id == sid)
+            refund_q.append(Receipt.store_id == sid)
+        missing_dates = db.scalar(select(func.count()).where(*missing_q)) or 0
+        refund_review = db.scalar(select(func.count()).where(*refund_q)) or 0
+        plat_items = platform_svc.candidates(db)
+        if sid:
+            plat_items = [x for x in plat_items if x.get("store_id") == sid]
+        receipts_to_review = int(missing_dates) + int(refund_review) + len(plat_items)
+    except Exception:
+        receipts_to_review = 0
     return ResponseModel(
         data={
             "unpaid_orders": unpaid_count,
@@ -223,6 +253,8 @@ def admin_stats_todos(
             "incomplete_seat_stores": incomplete_stores,
             "unread_battery_alerts": low_battery,
             "active_announcements": active_announcements,
+            "expiring_cards": int(expiring_cards),
+            "receipts_to_review": int(receipts_to_review),
         }
     )
 
@@ -464,14 +496,49 @@ def store_live_board(
     for r, u in rows:
         active_by_seat[r.seat_id] = (r, u)
 
+    # 今日稍后开始的已支付预约（start_time > now 且在今日内）
+    tomorrow_start = datetime.combine(now.date() + timedelta(days=1), time.min)
+    upcoming_rows = db.execute(
+        select(Reservation, User)
+        .join(User, User.id == Reservation.user_id)
+        .where(
+            Reservation.store_id == store_id,
+            Reservation.pay_status == 1,
+            Reservation.status.in_((0, 1)),
+            Reservation.start_time > now,
+            Reservation.start_time < tomorrow_start,
+            Reservation.actual_end_time.is_(None),
+        )
+        .order_by(Reservation.start_time.asc())
+    ).all()
+    upcoming_by_seat: dict[int, list[dict]] = {}
+    for r, u in upcoming_rows:
+        bt_label = _BILL_LABELS.get(r.bill_type, str(r.bill_type))
+        upcoming_by_seat.setdefault(r.seat_id, []).append(
+            {
+                "reservation_id": r.id,
+                "user": u.nickname or f"用户{u.id}",
+                "phone": u.phone or "",
+                "bill_type": bt_label,
+                "is_hourly": r.bill_type == BillType.hourly,
+                "period": _format_period(r.bill_type, r.start_time, r.end_time),
+                "today_hours": f"{r.start_time.strftime('%H:%M')}-{r.end_time.strftime('%H:%M')}",
+                "start_at": r.start_time.strftime("%H:%M"),
+                "leave_at": r.end_time.strftime("%H:%M"),
+                "order_no": r.order_no,
+            }
+        )
+
     seat_items = []
     counts = {"free": 0, "booked": 0, "occupied": 0, "disabled": 0}
+    upcoming_free_seats = 0
     # ponytail: seed 存 900×700 画布像素，前端按百分比渲染；直接在后端归一化
     def _pct(x: int | None, denom: int) -> float | None:
         if x is None:
             return None
         return round(x / denom * 100, 3)
     for s in seats:
+        upcoming = upcoming_by_seat.get(s.id, []) if s.status == 1 else []
         if s.status != 1:
             state = "disabled"
             info = None
@@ -481,6 +548,7 @@ def store_live_board(
             bt_label = _BILL_LABELS.get(r.bill_type, str(r.bill_type))
             is_hourly = r.bill_type == BillType.hourly
             info = {
+                "reservation_id": r.id,
                 "user": u.nickname or f"用户{u.id}",
                 "phone": u.phone or "",
                 "bill_type": bt_label,
@@ -495,6 +563,8 @@ def store_live_board(
         else:
             state = "free"
             info = None
+            if upcoming:
+                upcoming_free_seats += 1
         counts[state] += 1
         left_pct, top_pct = positions.get(s.id, (None, None)) if image_mode else (
             _pct(s.pos_x, 900), _pct(s.pos_y, 700)
@@ -508,6 +578,7 @@ def store_live_board(
                 "top_pct": top_pct,
                 "state": state,
                 "info": info,
+                "upcoming": upcoming,
             }
         )
 
@@ -524,6 +595,7 @@ def store_live_board(
             "map_aspect_ratio": float(published.aspect_ratio) if published and published.aspect_ratio is not None else None,
             "server_time": now.strftime("%Y-%m-%d %H:%M:%S"),
             "counts": counts,
+            "upcoming_free_seats": upcoming_free_seats,
             "occupancy_rate": occupancy,
             "seats": seat_items,
         }

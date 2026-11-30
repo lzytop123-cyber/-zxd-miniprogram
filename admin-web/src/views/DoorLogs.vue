@@ -44,7 +44,37 @@
       </el-form-item>
     </el-form>
 
-    <el-table :data="list" v-loading="loading" stripe>
+    <!-- 手机端卡片列表 -->
+    <div v-if="isMobile" v-loading="loading" class="m-card-list">
+      <div v-for="row in list" :key="row.id" class="m-card">
+        <div class="m-card-head">
+          <div>
+            <div class="m-card-title">{{ row.lock_name || '门锁' }} · {{ row.open_type_label || row.open_type || '-' }}</div>
+            <div class="m-card-sub">{{ row.opened_at }}</div>
+          </div>
+          <el-tag :type="row.result === 1 ? 'success' : 'danger'" size="small">
+            {{ row.result === 1 ? '成功' : '失败' }}
+          </el-tag>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-field">
+            <span class="k">用户</span>
+            <span class="v">{{ row.user_nickname || '-' }} <span v-if="row.user_phone" class="sub">{{ row.user_phone }}</span></span>
+          </div>
+          <div class="m-card-field">
+            <span class="k">订单号</span>
+            <span class="v mono">{{ row.order_no || '-' }}</span>
+          </div>
+          <div v-if="row.fail_reason" class="m-card-field full">
+            <span class="k">备注 / 原因</span>
+            <span class="v">{{ row.fail_reason }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="!loading && !list.length" class="m-empty">暂无开门记录</div>
+    </div>
+
+    <el-table v-else :data="list" v-loading="loading" stripe>
       <el-table-column prop="opened_at" label="时间" width="170" />
       <el-table-column label="门锁" width="100">
         <template #default="{ row }">{{ row.lock_name || '-' }}</template>
@@ -76,7 +106,7 @@
         v-model:current-page="page"
         :page-size="pageSize"
         :total="total"
-        layout="total, prev, pager, next"
+        :layout="isMobile ? 'prev, pager, next' : 'total, prev, pager, next'"
         @current-change="load"
       />
     </div>
@@ -86,8 +116,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import http from '../api/http'
+import { useIsMobile } from '../composables/useIsMobile'
 import { onWorkingStoreChange, resolveFilterStoreId, workingStoreParams } from '../utils/workingStore'
 
+const isMobile = useIsMobile()
 const list = ref<any[]>([])
 const locks = ref<any[]>([])
 const loading = ref(false)
@@ -166,5 +198,17 @@ onUnmounted(() => offWorkingStore?.())
 .header-row { display: flex; justify-content: space-between; align-items: center; }
 .filters { margin-bottom: 8px; }
 .sub { font-size: 12px; color: #999; }
+.mono { font-family: 'Consolas', 'Menlo', monospace; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
+.m-card-list { display: flex; flex-direction: column; gap: 10px; }
+.m-card { border: 1px solid #ebeef5; border-radius: 10px; padding: 12px; background: #fff; }
+.m-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.m-card-title { font-size: 14px; font-weight: 600; color: #303133; }
+.m-card-sub { font-size: 12px; color: #909399; margin-top: 2px; }
+.m-card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 12px; }
+.m-card-field { display: flex; flex-direction: column; gap: 2px; }
+.m-card-field.full { grid-column: 1 / -1; }
+.m-card-field .k { color: #909399; }
+.m-card-field .v { color: #303133; word-break: break-all; }
+.m-empty { text-align: center; padding: 32px 0; color: #909399; font-size: 13px; }
 </style>

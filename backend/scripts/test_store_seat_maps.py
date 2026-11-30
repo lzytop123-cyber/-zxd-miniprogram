@@ -188,6 +188,100 @@ class StoreSeatMapTests(unittest.TestCase):
         item, = response.data["seats"]
         self.assertEqual((item["seat_code"], item["left_pct"], item["top_pct"]), ("35", 91, 72))
 
+    def test_live_board_includes_upcoming_today_reservations(self):
+        from datetime import datetime, timedelta
+        from types import SimpleNamespace
+        from app.api.routes.admin_tools import store_live_board
+        from app.models import BillType, Reservation, User
+
+        store = self._image_store()
+        seat = self.db.scalar(select(Seat).where(Seat.store_id == store.id))
+        save_draft_map(
+            self.db, store.id, image_path=self._img_path, aspect_ratio=1.2,
+            markers=[{"seat_id": seat.id, "x_pct": 25, "y_pct": 30, "orient": "up"}],
+        )
+        publish_draft_map(self.db, store.id)
+
+        user = User(openid="live-board-upcoming-u1", nickname="下午预约学员", phone="13800001111")
+        self.db.add(user)
+        self.db.flush()
+
+        fixed_now = datetime(2026, 11, 30, 10, 0, 0)
+        # 今日稍后已支付预约 -> 应显示在 upcoming
+        self.db.add(
+            Reservation(
+                order_no="ORD-UPCOMING-1",
+                user_id=user.id,
+                store_id=store.id,
+                seat_id=seat.id,
+                bill_type=BillType.hourly,
+                start_time=datetime(2026, 11, 30, 14, 0, 0),
+                end_time=datetime(2026, 11, 30, 18, 0, 0),
+                duration_hours=4,
+                original_price=20,
+                discount_price=0,
+                final_price=20,
+                pay_status=1,
+                status=0,
+            )
+        )
+        # 未支付订单 -> 不显示
+        self.db.add(
+            Reservation(
+                order_no="ORD-UNPAID-1",
+                user_id=user.id,
+                store_id=store.id,
+                seat_id=seat.id,
+                bill_type=BillType.hourly,
+                start_time=datetime(2026, 11, 30, 19, 0, 0),
+                end_time=datetime(2026, 11, 30, 21, 0, 0),
+                duration_hours=2,
+                original_price=10,
+                discount_price=0,
+                final_price=10,
+                pay_status=0,
+                status=0,
+            )
+        )
+        # 明天的预约 -> 不算今日稍后
+        self.db.add(
+            Reservation(
+                order_no="ORD-TOMORROW-1",
+                user_id=user.id,
+                store_id=store.id,
+                seat_id=seat.id,
+                bill_type=BillType.daily,
+                start_time=fixed_now + timedelta(days=1),
+                end_time=fixed_now + timedelta(days=1, hours=8),
+                duration_hours=8,
+                original_price=30,
+                discount_price=0,
+                final_price=30,
+                pay_status=1,
+                status=0,
+            )
+        )
+        self.db.commit()
+
+        class _FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_now
+
+        with patch("app.api.routes.admin_tools.datetime", _FrozenDatetime):
+            response = store_live_board(store.id, SimpleNamespace(role="store", store_id=store.id), self.db)
+
+        self.assertEqual(response.data["counts"]["free"], 1)
+        self.assertEqual(response.data["occupancy_rate"], 0.0)
+        self.assertEqual(response.data["upcoming_free_seats"], 1)
+        item, = response.data["seats"]
+        self.assertEqual(item["state"], "free")
+        self.assertIsNone(item["info"])
+        self.assertEqual(len(item["upcoming"]), 1)
+        self.assertEqual(item["upcoming"][0]["order_no"], "ORD-UPCOMING-1")
+        self.assertEqual(item["upcoming"][0]["today_hours"], "14:00-18:00")
+        self.assertEqual(item["upcoming"][0]["user"], "下午预约学员")
+
     def test_ensure_noop_for_image(self):
         store = self._image_store()
         before = self.db.scalars(select(Seat).where(Seat.store_id == store.id)).all()

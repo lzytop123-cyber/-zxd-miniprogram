@@ -388,7 +388,7 @@ def daily_pass_days(card: PeriodCard) -> int:
     """天卡单次可用连续自然日数（如三天卡为 3，日卡为 1）。"""
     if card.card_type != CardType.daily:
         return 0
-    if card.total_sessions and card.total_sessions > 1:
+    if card.total_sessions is not None and card.total_sessions >= 1:
         return card.total_sessions
     if card.start_date and card.end_date:
         span = (card.end_date - card.start_date).days + 1
