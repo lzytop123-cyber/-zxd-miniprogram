@@ -4,7 +4,8 @@
       <div class="header-row">
         <span>团购映射</span>
         <div class="actions">
-          <el-select v-model="storeId" style="width: 160px; margin-right: 8px">
+          <el-select v-model="filterStoreSelect" style="width: 180px; margin-right: 8px" :disabled="!isHq" @change="load">
+            <el-option v-if="isHq" label="全部门店" :value="0" />
             <el-option v-for="s in stores" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
           <el-button @click="importTemplates">一键导入模板</el-button>
@@ -50,7 +51,13 @@
 
     <el-table :data="list" v-loading="loading" stripe>
       <el-table-column prop="deal_id" label="Deal ID" width="130" />
-      <el-table-column prop="deal_name" label="商品名称" />
+      <el-table-column prop="deal_name" label="商品名称" min-width="180" />
+      <el-table-column label="适用门店" width="170">
+        <template #default="{ row }">
+          <el-tag v-if="!row.store_id" type="success" size="small">全门店通用</el-tag>
+          <span v-else>{{ row.store_name || storeNameById(row.store_id) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="reward_type" label="权益类型" width="120" />
       <el-table-column prop="reward_value" label="数值" width="80" />
       <el-table-column label="限兑" width="100">
@@ -66,16 +73,25 @@
       </el-table-column>
       <el-table-column label="操作" width="180" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-          <el-button link type="primary" @click="toggleLimit(row)">
-            {{ row.limit_per_user > 0 ? '取消限兑' : '设限兑1次' }}
-          </el-button>
+          <template v-if="isHq || row.store_id">
+            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" @click="toggleLimit(row)">
+              {{ row.limit_per_user > 0 ? '取消限兑' : '设限兑1次' }}
+            </el-button>
+          </template>
+          <span v-else class="muted">总部维护</span>
         </template>
       </el-table-column>
     </el-table>
 
     <el-dialog v-model="showAdd" :title="dialogTitle" width="480px">
       <el-form :model="form" label-width="100px">
+        <el-form-item label="适用门店">
+          <el-select v-model="form.store_id" style="width:100%" :disabled="!isHq">
+            <el-option v-if="isHq" label="全门店通用（多店共享团购推荐）" :value="0" />
+            <el-option v-for="s in stores" :key="s.id" :label="s.name" :value="s.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="Deal ID"><el-input v-model="form.deal_id" :disabled="!!resolveId || !!editId" /></el-form-item>
         <el-form-item label="商品名称"><el-input v-model="form.deal_name" /></el-form-item>
         <el-form-item label="权益类型">
@@ -102,27 +118,35 @@ const isMobile = useIsMobile()
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api/http'
-import { useRequiredStoreId } from '../composables/useWorkingStore'
-import { resolveRequiredStoreId } from '../utils/workingStore'
+import { useFilterStoreId } from '../composables/useWorkingStore'
+import { isHqAdmin } from '../utils/adminAuth'
 
 const list = ref<any[]>([])
 const pendingList = ref<any[]>([])
 const stores = ref<any[]>([])
-const storeId = ref(1)
+const filterStoreId = ref<number | null>(null)
 const platformTab = ref('1')
 const loading = ref(false)
 const showAdd = ref(false)
 const resolveId = ref<number | null>(null)
 const editId = ref<number | null>(null)
 const rewardTypes = ['hours', 'day_pass', 'week_pass', 'month_pass', 'quarter_pass', 'night_monthly', 'session']
+const isHq = computed(() => isHqAdmin())
 const form = reactive({
   deal_id: '',
   deal_name: '',
   reward_type: 'hours',
   reward_value: 4,
-  store_id: 1,
+  store_id: 0,
   platform: 1,
   limit_once: false,
+})
+
+const filterStoreSelect = computed({
+  get: () => filterStoreId.value ?? 0,
+  set: (v: number) => {
+    filterStoreId.value = v && v > 0 ? v : null
+  },
 })
 
 const dialogTitle = computed(() => {
@@ -132,6 +156,17 @@ const dialogTitle = computed(() => {
 })
 const currentPlatform = computed(() => Number(platformTab.value))
 
+function storeNameById(id?: number | null) {
+  if (!id) return '全门店通用'
+  const hit = stores.value.find((s) => Number(s.id) === Number(id))
+  return hit ? hit.name : `门店#${id}`
+}
+
+function defaultFormStoreId() {
+  if (filterStoreId.value) return filterStoreId.value
+  return isHq.value ? 0 : (stores.value[0]?.id ?? 0)
+}
+
 function nameLooksLimited(name: string) {
   const n = name || ''
   return n.includes('限购') || n.includes('新客') || (n.includes('暑期') && n.includes('双月'))
@@ -140,11 +175,11 @@ function nameLooksLimited(name: string) {
 async function load() {
   loading.value = true
   form.platform = currentPlatform.value
-  form.store_id = storeId.value
+  form.store_id = defaultFormStoreId()
   try {
     const [mappings, pending] = await Promise.all([
       http.get('/admin/deal-mappings', {
-        params: { platform: currentPlatform.value, store_id: storeId.value || undefined },
+        params: { platform: currentPlatform.value, store_id: filterStoreId.value || undefined },
       }),
       http.get('/admin/deal-mappings/pending', { params: { platform: currentPlatform.value } }),
     ])
@@ -156,13 +191,18 @@ async function load() {
 }
 
 async function importTemplates() {
+  const targetStoreId = filterStoreId.value
+  if (!targetStoreId) {
+    ElMessage.warning('请先选择具体门店后再导入模板')
+    return
+  }
   await ElMessageBox.confirm(
-    `将把标准模板导入到当前门店（${platformTab.value === '1' ? '美团' : '抖音'}），已存在的 Deal ID 将跳过。`,
+    `将把标准模板导入到「${storeNameById(targetStoreId)}」（${platformTab.value === '1' ? '美团' : '抖音'}），已存在的 Deal ID 将跳过。`,
     '导入模板',
     { type: 'info' },
   )
   const res = await http.post('/admin/deal-mappings/import-templates', {
-    store_id: storeId.value,
+    store_id: targetStoreId,
     platform: currentPlatform.value,
     overwrite: false,
   })
@@ -177,6 +217,7 @@ function openAdd() {
   form.deal_name = ''
   form.reward_type = 'hours'
   form.reward_value = 4
+  form.store_id = defaultFormStoreId()
   form.limit_once = false
   form.platform = currentPlatform.value
   showAdd.value = true
@@ -189,6 +230,7 @@ function openEdit(row: any) {
   form.deal_name = row.deal_name || ''
   form.reward_type = row.reward_type || 'day_pass'
   form.reward_value = row.reward_value || 1
+  form.store_id = row.store_id ?? 0
   form.limit_once = Number(row.limit_per_user || 0) > 0
   form.platform = currentPlatform.value
   showAdd.value = true
@@ -201,6 +243,7 @@ function openResolve(row: any) {
   form.deal_name = row.deal_name || ''
   form.reward_type = row.suggested_reward_type || 'day_pass'
   form.reward_value = row.suggested_reward_value || 1
+  form.store_id = defaultFormStoreId()
   form.limit_once = nameLooksLimited(row.deal_name || '')
   form.platform = currentPlatform.value
   showAdd.value = true
@@ -208,8 +251,10 @@ function openResolve(row: any) {
 
 async function submit() {
   const limit_per_user = form.limit_once ? 1 : 0
+  const submitStoreId = form.store_id ? Number(form.store_id) : null
   if (editId.value) {
     await http.put(`/admin/deal-mappings/${editId.value}`, {
+      store_id: submitStoreId,
       deal_name: form.deal_name,
       reward_type: form.reward_type,
       reward_value: form.reward_value,
@@ -218,7 +263,7 @@ async function submit() {
     ElMessage.success('映射已更新（已发卡需在期限卡里单独改类型）')
   } else if (resolveId.value) {
     await http.post(`/admin/deal-mappings/pending/${resolveId.value}/resolve`, {
-      store_id: storeId.value,
+      store_id: submitStoreId,
       deal_name: form.deal_name,
       reward_type: form.reward_type,
       reward_value: form.reward_value,
@@ -228,6 +273,7 @@ async function submit() {
   } else {
     await http.post('/admin/deal-mappings', {
       ...form,
+      store_id: submitStoreId,
       platform: currentPlatform.value,
       limit_per_user,
     })
@@ -252,12 +298,14 @@ async function dismiss(row: any) {
   load()
 }
 
-useRequiredStoreId(storeId, () => stores.value[0]?.id, load)
+useFilterStoreId(filterStoreId, load)
 
 onMounted(async () => {
   const res = await http.get('/admin/stores')
   stores.value = res.data
-  if (stores.value.length) storeId.value = resolveRequiredStoreId(stores.value[0].id) || stores.value[0].id
+  if (!isHq.value && !filterStoreId.value && stores.value.length) {
+    filterStoreId.value = stores.value[0].id
+  }
   load()
 })
 </script>

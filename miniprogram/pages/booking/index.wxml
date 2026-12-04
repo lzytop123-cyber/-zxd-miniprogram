@@ -69,6 +69,7 @@
       </view>
       <view class="quick-btns">
         <view class="chip {{quickHours===2?'active':''}}" bindtap="setHours" data-h="2">2小时</view>
+        <view class="chip {{quickHours===3?'active':''}}" bindtap="setHours" data-h="3">3小时</view>
         <view class="chip {{quickHours===4?'active':''}}" bindtap="setHours" data-h="4">4小时</view>
         <view class="chip {{quickHours===8?'active':''}}" bindtap="setHours" data-h="8">8小时</view>
       </view>

@@ -554,6 +554,7 @@ class DealMappingCreateRequest(BaseModel):
 
 
 class DealMappingUpdateRequest(BaseModel):
+    store_id: int | None = None
     deal_name: str | None = None
     reward_type: RewardType | None = None
     reward_value: int | None = None
@@ -742,15 +743,19 @@ def list_deal_mappings(
     store_id = scope_store_id(admin, store_id)
     query = select(MeituanDealMapping).order_by(MeituanDealMapping.id.desc())
     if store_id:
-        query = query.where(MeituanDealMapping.store_id == store_id)
+        query = query.where(
+            or_(MeituanDealMapping.store_id == store_id, MeituanDealMapping.store_id.is_(None))
+        )
     if platform is not None:
         query = query.where(MeituanDealMapping.platform == platform)
     rows = db.scalars(query).all()
+    store_names = {s.id: s.name for s in db.scalars(select(Store)).all()}
     return ResponseModel(
         data=[
             {
                 "id": r.id,
                 "store_id": r.store_id,
+                "store_name": store_names.get(r.store_id) if r.store_id else None,
                 "deal_id": r.deal_id,
                 "deal_name": r.deal_name,
                 "reward_type": r.reward_type.value,
@@ -773,12 +778,32 @@ def create_deal_mapping(
     from app.services.deal_mapping_service import guess_limit_per_user_from_name
 
     assert_store_access(admin, body.store_id)
+    if body.store_id is not None and not db.get(Store, body.store_id):
+        raise HTTPException(status_code=404, detail="门店不存在")
+    deal_id = (body.deal_id or "").strip()
+    if not deal_id:
+        raise HTTPException(status_code=400, detail="Deal ID 不能为空")
+    store_filter = (
+        MeituanDealMapping.store_id == body.store_id
+        if body.store_id is not None
+        else MeituanDealMapping.store_id.is_(None)
+    )
+    dup = db.scalar(
+        select(MeituanDealMapping).where(
+            MeituanDealMapping.deal_id == deal_id,
+            MeituanDealMapping.platform == body.platform,
+            MeituanDealMapping.is_active == 1,
+            store_filter,
+        )
+    )
+    if dup:
+        raise HTTPException(status_code=400, detail="该适用范围下已存在相同 Deal ID 的映射，请直接编辑")
     limit = body.limit_per_user
     if not limit and body.deal_name:
         limit = guess_limit_per_user_from_name(body.deal_name)
     row = MeituanDealMapping(
         store_id=body.store_id,
-        deal_id=body.deal_id,
+        deal_id=deal_id,
         deal_name=body.deal_name,
         reward_type=body.reward_type,
         reward_value=body.reward_value,
@@ -789,7 +814,7 @@ def create_deal_mapping(
     db.add(row)
     db.commit()
     db.refresh(row)
-    mark_pending_resolved_by_deal_id(db, body.deal_id)
+    mark_pending_resolved_by_deal_id(db, deal_id)
     return ResponseModel(message="已添加", data={"id": row.id})
 
 
@@ -804,6 +829,28 @@ def update_deal_mapping(
     if not row:
         raise HTTPException(status_code=404, detail="映射不存在")
     assert_store_access(admin, row.store_id)
+    if "store_id" in body.model_fields_set:
+        if not is_hq(admin) and body.store_id != row.store_id:
+            raise HTTPException(status_code=403, detail="仅总部可修改映射适用门店")
+        if body.store_id is not None and not db.get(Store, body.store_id):
+            raise HTTPException(status_code=404, detail="门店不存在")
+        target_filter = (
+            MeituanDealMapping.store_id == body.store_id
+            if body.store_id is not None
+            else MeituanDealMapping.store_id.is_(None)
+        )
+        dup = db.scalar(
+            select(MeituanDealMapping).where(
+                MeituanDealMapping.id != row.id,
+                MeituanDealMapping.deal_id == row.deal_id,
+                MeituanDealMapping.platform == (getattr(row, "platform", 1) or 1),
+                MeituanDealMapping.is_active == 1,
+                target_filter,
+            )
+        )
+        if dup:
+            raise HTTPException(status_code=400, detail="目标门店下已存在相同 Deal ID 的映射")
+        row.store_id = body.store_id
     if body.deal_name is not None:
         row.deal_name = body.deal_name.strip() or row.deal_name
     if body.reward_type is not None:
@@ -820,6 +867,7 @@ def update_deal_mapping(
         message="映射已更新",
         data={
             "id": row.id,
+            "store_id": row.store_id,
             "deal_id": row.deal_id,
             "deal_name": row.deal_name,
             "reward_type": row.reward_type.value,

@@ -608,13 +608,45 @@ def refund_period_card_consume(
         card.status = 1
 
 
-def get_mapping_by_deal_id(db: Session, deal_id: str) -> MeituanDealMapping | None:
-    return db.scalar(
-        select(MeituanDealMapping).where(
-            MeituanDealMapping.deal_id == str(deal_id),
-            MeituanDealMapping.is_active == 1,
-        )
+def get_mapping_by_deal_id(
+    db: Session,
+    deal_id: str,
+    *,
+    store_id: int | None = None,
+    platform: int | None = None,
+) -> MeituanDealMapping | None:
+    """按 deal_id 查找有效映射：同平台下优先本店精确匹配，其次全门店通用(store_id=NULL)。"""
+    key = str(deal_id or "").strip()
+    if not key:
+        return None
+    rows = list(
+        db.scalars(
+            select(MeituanDealMapping)
+            .where(
+                MeituanDealMapping.deal_id == key,
+                MeituanDealMapping.is_active == 1,
+            )
+            .order_by(MeituanDealMapping.id.asc())
+        ).all()
     )
+    if not rows:
+        return None
+    if platform is not None:
+        same_platform = [r for r in rows if (getattr(r, "platform", None) or 1) == platform]
+        if same_platform:
+            rows = same_platform
+    if store_id is not None:
+        for r in rows:
+            if r.store_id == store_id:
+                return r
+        for r in rows:
+            if r.store_id is None:
+                return r
+        return rows[0]
+    for r in rows:
+        if r.store_id is None:
+            return r
+    return rows[0]
 
 
 PURCHASABLE_BILL_TYPES = frozenset({

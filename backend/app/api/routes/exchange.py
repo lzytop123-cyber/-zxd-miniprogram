@@ -27,6 +27,7 @@ from app.services.deal_mapping_service import (
     mapping_limit_per_user,
     mark_pending_resolved_by_deal_id,
     record_pending_deal,
+    sync_mapping_hours_from_title,
     user_redeemed_deal_count,
 )
 from app.services.douyin import DouyinService, parse_douyin_voucher_expire_date, use_douyin_official
@@ -212,7 +213,9 @@ async def _exchange(
             status_code=400,
             detail=f"该团购券仅适用于{store_short_name(named_store.name)}，请切换到该门店后再兑换",
         )
-    mapping = get_mapping_by_deal_id(db, deal_id)
+    mapping = get_mapping_by_deal_id(
+        db, deal_id, store_id=store_id, platform=platform
+    )
     if named_store and mapping and mapping.store_id != named_store.id:
         mapping.store_id = named_store.id
         db.flush()
@@ -222,8 +225,15 @@ async def _exchange(
         raise HTTPException(status_code=400, detail="该团购券不适用于当前门店，请切换到对应门店兑换")
     if not mapping:
         reward_type, reward_value = guess_reward_from_name(ticket_name)
+        if named_store:
+            auto_store_id = named_store.id
+        elif platform == 1 or channel == "yunfei":
+            # 美团（云老板/云飞）及云飞渠道在上游已按门店 shopId/opPoiId 验券，标题未点名门店时不锁死单店
+            auto_store_id = None
+        else:
+            auto_store_id = store_id
         mapping = MeituanDealMapping(
-            store_id=store_id,
+            store_id=auto_store_id,
             deal_id=deal_id,
             deal_name=ticket_name,
             reward_type=reward_type,
@@ -244,12 +254,15 @@ async def _exchange(
         mark_pending_resolved_by_deal_id(db, deal_id)
         db.flush()
         db.refresh(mapping)
-    elif not getattr(mapping, "limit_per_user", 0) and guess_limit_per_user_from_name(
-        ticket_name or mapping.deal_name or ""
-    ):
-        # 存量映射补标限兑
-        mapping.limit_per_user = 1
-        db.flush()
+    else:
+        if sync_mapping_hours_from_title(mapping, ticket_name):
+            db.flush()
+        if not getattr(mapping, "limit_per_user", 0) and guess_limit_per_user_from_name(
+            ticket_name or mapping.deal_name or ""
+        ):
+            # 存量映射补标限兑
+            mapping.limit_per_user = 1
+            db.flush()
 
     limit_n = mapping_limit_per_user(mapping, ticket_name or mapping.deal_name or "")
     if limit_n > 0 and deal_id:

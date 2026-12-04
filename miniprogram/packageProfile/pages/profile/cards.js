@@ -77,8 +77,17 @@ Page({
     if (!card) return
     const billType = card.card_type === 'night_monthly' || card.usage_rule ? 'night' : (card.card_type || 'hourly')
     if (card.store_id) {
+      const rawHours = Number(card.remaining_hours)
+      const hoursParam =
+        billType === 'hourly' &&
+        !card.hourlyMultiUse &&
+        Number.isFinite(rawHours) &&
+        rawHours >= 1 &&
+        rawHours <= 12
+          ? `&hours=${Math.floor(rawHours)}`
+          : ''
       wx.navigateTo({
-        url: `${routes.bookingIndex}?storeId=${card.store_id}&billType=${billType}`,
+        url: `${routes.bookingIndex}?storeId=${card.store_id}&billType=${billType}${hoursParam}`,
       })
       return
     }

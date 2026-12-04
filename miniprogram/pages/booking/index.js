@@ -53,7 +53,19 @@ const BILL_DEFAULTS = {
   night: { endOffset: 29 },
 }
 
-const QUICK_HOURS = [2, 4, 8]
+const QUICK_HOURS = [2, 3, 4, 8]
+
+function clockToMinutes(clock) {
+  const [h, m] = String(clock || '00:00').split(':').map(Number)
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0
+  return h * 60 + m
+}
+
+function formatMinutesClock(totalMins) {
+  const h = Math.floor(totalMins / 60)
+  const m = totalMins % 60
+  return `${pad(h)}:${pad(m)}`
+}
 
 function wholeHoursBetween(startClock, endClock) {
   const [sh, sm] = String(startClock).split(':').map(Number)
@@ -235,13 +247,21 @@ Page({
     }
     const initSeatId = options.seatId ? Number(options.seatId) : null
     const initSeatCode = options.seatCode ? decodeURIComponent(options.seatCode) : ''
+    const reqHours = Number(options.hours)
+    const initHours =
+      Number.isFinite(reqHours) && reqHours >= 1 && reqHours <= 24
+        ? Math.floor(reqHours)
+        : BILL_DEFAULTS.hourly.hours
+    const { endClock: initEndClock } = this._computeHourlyEndClock(initStartClock, initHours)
+    const initSpan = wholeHoursBetween(initStartClock, initEndClock)
     this.setData({
       storeId: options.storeId,
       startDate: initStartDate,
       endDate: initStartDate,
       startClock: initStartClock,
-      endClock: this._addHoursToClock(initStartClock, 2),
-      quickHours: 2,
+      endClock: initEndClock,
+      hours: initSpan || initHours,
+      quickHours: matchQuickHours(initSpan),
       seatId: initSeatId,
       selectedId: initSeatId,
       seatCode: initSeatCode,
@@ -646,11 +666,13 @@ Page({
 
     if (billType === 'hourly') {
       const startClock = defaultHourlyStartClock(startDate, todayStr(), nowTimeStr())
+      const { endClock } = this._computeHourlyEndClock(startClock, defaults.hours)
+      const span = wholeHoursBetween(startClock, endClock)
       Object.assign(patch, {
         startClock,
-        endClock: this._addHoursToClock(startClock, defaults.hours),
-        hours: defaults.hours,
-        quickHours: matchQuickHours(defaults.hours),
+        endClock,
+        hours: span || defaults.hours,
+        quickHours: matchQuickHours(span),
         quickDailyPreset: null,
         quickSessionDays: null,
       })
@@ -712,9 +734,12 @@ Page({
     }
     if (this.data.billType === 'hourly' && startDate === todayStr()) {
       const startClock = defaultHourlyStartClock(startDate, todayStr(), nowTimeStr())
+      const { endClock } = this._computeHourlyEndClock(startClock, this.data.hours)
+      const span = wholeHoursBetween(startClock, endClock)
       patch.startClock = startClock
-      patch.endClock = this._addHoursToClock(startClock, this.data.hours)
-      patch.quickHours = matchQuickHours(this.data.hours)
+      patch.endClock = endClock
+      patch.hours = span || this.data.hours
+      patch.quickHours = matchQuickHours(span)
     } else if (
       this.data.billType === 'daily'
       && this.data.dailyUseMode === 'single'
@@ -793,8 +818,10 @@ Page({
     if (this.data.billType === 'hourly') {
       const clamped = clampHourlyClocks(this.data.startDate, startClock, this.data.endClock)
       patch.startClock = clamped.startClock
-      patch.endClock = this._addHoursToClock(clamped.startClock, this.data.hours)
-      patch.quickHours = matchQuickHours(this.data.hours)
+      const { endClock } = this._computeHourlyEndClock(clamped.startClock, this.data.hours)
+      patch.endClock = endClock
+      const span = wholeHoursBetween(clamped.startClock, endClock)
+      patch.quickHours = matchQuickHours(span)
       const err = validateStoreTimeRange(this.data.startDate, patch.startClock, patch.endClock)
       if (err) {
         wx.showToast({ title: err, icon: 'none' })
@@ -862,12 +889,9 @@ Page({
 
   setHours(e) {
     const hours = Number(e.currentTarget.dataset.h)
-    let endClock = this._addHoursToClock(this.data.startClock, hours)
-    if (this.data.billType === 'hourly') {
-      if (compareClock(endClock, STORE_OPEN.end) > 0) {
-        wx.showToast({ title: `结束时间不能晚于 ${STORE_OPEN.end}`, icon: 'none' })
-        endClock = STORE_OPEN.end
-      }
+    const { endClock, clamped } = this._computeHourlyEndClock(this.data.startClock, hours)
+    if (this.data.billType === 'hourly' && clamped) {
+      wx.showToast({ title: `结束时间不能晚于 ${STORE_OPEN.end}`, icon: 'none' })
     }
     const span = wholeHoursBetween(this.data.startClock, endClock)
     this.setData({
@@ -885,12 +909,19 @@ Page({
     }, () => this.refreshPreview())
   },
 
+  _computeHourlyEndClock(startClock, hours) {
+    const startMins = clockToMinutes(startClock)
+    const maxClock = STORE_OPEN.end || '23:30'
+    const maxMins = clockToMinutes(maxClock)
+    const targetMins = startMins + Math.round(Number(hours || 0) * 60)
+    if (targetMins > maxMins) {
+      return { endClock: maxClock, clamped: true }
+    }
+    return { endClock: formatMinutesClock(targetMins), clamped: false }
+  },
+
   _addHoursToClock(clock, hours) {
-    const [h, m] = clock.split(':').map(Number)
-    const d = new Date()
-    d.setHours(h, m, 0, 0)
-    d.setTime(d.getTime() + hours * 3600000)
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    return this._computeHourlyEndClock(clock, hours).endClock
   },
 
   _clockToDate(dateStr, clock) {

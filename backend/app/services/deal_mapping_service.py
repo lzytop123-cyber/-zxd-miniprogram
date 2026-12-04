@@ -8,6 +8,108 @@ from app.services.pass_days_parser import parse_pass_days_from_name
 from app.services.card_service import get_mapping_by_deal_id
 
 
+_CN_DIGITS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_CN_UNITS = {"十": 10, "百": 100}
+_VENUE_HOUR_PREFIXES = ("自习", "营业", "开放", "无人", "空间", "门店", "畅学空间")
+_HOURS_RE = re.compile(
+    r"(?:(?<![.\d])(\d+)个?(?:小时|[hH](?![a-zA-Z]))|([一二两三四五六七八九十百]+)个?小时)"
+)
+
+
+def _parse_cn_number(text: str | None) -> int | None:
+    """解析常见中文正整数（如 三、十二、二十、五十、一百）。"""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if raw in _CN_DIGITS:
+        return _CN_DIGITS[raw]
+    total = 0
+    current = 0
+    seen = False
+    for ch in raw:
+        if ch in _CN_DIGITS:
+            if current:
+                return None
+            current = _CN_DIGITS[ch]
+            seen = True
+        elif ch in _CN_UNITS:
+            unit = _CN_UNITS[ch]
+            if unit == 100 and total % 100 != 0:
+                return None
+            total += (current or 1) * unit
+            current = 0
+            seen = True
+        else:
+            return None
+    val = total + current
+    return val if seen and val > 0 else None
+
+
+def parse_hours_from_name(name: str | None) -> int | None:
+    """从团购名称提取小时数，支持阿拉伯数字/中文数字/h，并跳过「24小时自习室」等门店前缀。"""
+    text = (name or "").replace(" ", "").replace("　", "")
+    if not text:
+        return None
+    for m in _HOURS_RE.finditer(text):
+        if m.group(1):
+            val = int(m.group(1))
+        else:
+            val = _parse_cn_number(m.group(2))
+        if not val or val <= 0:
+            continue
+        tail = text[m.end() :]
+        if val == 24 and any(tail.startswith(prefix) for prefix in _VENUE_HOUR_PREFIXES):
+            continue
+        return val
+    return None
+
+
+def sync_mapping_hours_from_title(mapping: MeituanDealMapping, ticket_name: str) -> bool:
+    """标题中的小时数变化或曾命中中文数字兜底(4小时)时，安全同步小时卡数值；不覆盖人工特设数值。"""
+    if mapping.reward_type != RewardType.hours:
+        return False
+    title = (ticket_name or "").strip()
+    if not title:
+        return False
+    new_hours = parse_hours_from_name(title)
+    if not new_hours:
+        return False
+    old_name = (mapping.deal_name or "").strip()
+    if mapping.reward_value == new_hours:
+        if not old_name:
+            mapping.deal_name = title
+            return True
+        return False
+    old_hours = parse_hours_from_name(old_name)
+    # 场景 A：商家在平台改了商品标题中的小时数（如 2小时 -> 3小时），且原配置与旧标题一致
+    if old_name != title and old_hours is not None and old_hours == mapping.reward_value:
+        mapping.deal_name = title
+        mapping.reward_value = new_hours
+        return True
+    # 场景 B：历史中文标题（如「三小时」）曾被兜底成 4 小时，按新解析结果纠偏
+    if (
+        mapping.reward_value == 4
+        and new_hours != 4
+        and (old_hours == new_hours or not old_name)
+    ):
+        if not old_name:
+            mapping.deal_name = title
+        mapping.reward_value = new_hours
+        return True
+    return False
+
+
 def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
     """根据团购名称推断权益类型（供后台待配置项参考）。"""
     if not name:
@@ -29,14 +131,17 @@ def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
         return RewardType.day_pass, 3
     if "日卡" in name:
         return RewardType.day_pass, 1
-    session_match = re.search(r"(\d+)次", name)
-    if session_match or "次卡" in name:
-        return RewardType.session, int(session_match.group(1)) if session_match else 10
-    hours_match = re.search(r"(\d+)小时", name)
-    if hours_match:
-        return RewardType.hours, int(hours_match.group(1))
-    if "四小时" in name or "4小时" in name:
-        return RewardType.hours, 4
+    norm = (name or "").replace(" ", "").replace("　", "")
+    session_match = re.search(r"(\d+)次", norm)
+    if session_match:
+        return RewardType.session, int(session_match.group(1))
+    if "次卡" in norm:
+        cn_sess = re.search(r"([一二两三四五六七八九十百]+)次卡", norm)
+        sess_val = _parse_cn_number(cn_sess.group(1)) if cn_sess else None
+        return RewardType.session, sess_val or 10
+    parsed_hours = parse_hours_from_name(name)
+    if parsed_hours:
+        return RewardType.hours, parsed_hours
     if "小时" in name:
         return RewardType.hours, 4
     return RewardType.day_pass, 1
@@ -138,8 +243,17 @@ def resolve_pending_deal(
     if not pending or pending.status != "pending":
         raise ValueError("待配置项不存在或已处理")
 
+    store_filter = (
+        MeituanDealMapping.store_id == store_id
+        if store_id is not None
+        else MeituanDealMapping.store_id.is_(None)
+    )
     existing = db.scalar(
-        select(MeituanDealMapping).where(MeituanDealMapping.deal_id == pending.deal_id)
+        select(MeituanDealMapping).where(
+            MeituanDealMapping.deal_id == pending.deal_id,
+            store_filter,
+            MeituanDealMapping.is_active == 1,
+        )
     )
     if existing:
         pending.status = "resolved"

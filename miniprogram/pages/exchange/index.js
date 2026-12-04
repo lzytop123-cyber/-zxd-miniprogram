@@ -19,6 +19,7 @@ Page({
     resultTitle: '',
     resultLines: [],
     lastRedeemedBillType: 'hourly',
+    lastRedeemedHours: null,
     showSuccessModal: false,
     errorMsg: '',
   },
@@ -44,6 +45,7 @@ Page({
       code: '',
       resultTitle: '',
       resultLines: [],
+      lastRedeemedHours: null,
       showSuccessModal: false,
       errorMsg: '',
     })
@@ -187,6 +189,7 @@ Page({
       code: inputCode,
       resultTitle: '',
       resultLines: [],
+      lastRedeemedHours: null,
       showSuccessModal: false,
       errorMsg: '',
     })
@@ -223,6 +226,16 @@ Page({
         payload.card_type === 'night_monthly'
           ? 'night'
           : payload.card_type || 'hourly'
+      const rawHours = Number(payload.remaining_hours)
+      const totalHours = Number(payload.total_hours != null ? payload.total_hours : rawHours)
+      const lastRedeemedHours =
+        billType === 'hourly' &&
+        Number.isFinite(rawHours) &&
+        rawHours >= 1 &&
+        rawHours <= 12 &&
+        !(totalHours >= 50)
+          ? Math.floor(rawHours)
+          : null
 
       invalidateCache('/user/cards')
       invalidateCache('/exchange/records')
@@ -232,6 +245,7 @@ Page({
         resultTitle: '核销成功',
         resultLines: lines,
         lastRedeemedBillType: billType,
+        lastRedeemedHours,
         showSuccessModal: true,
         errorMsg: '',
       })
@@ -256,10 +270,14 @@ Page({
   },
 
   goBookAfterSuccess() {
-    const { storeId, lastRedeemedBillType } = this.data
+    const { storeId, lastRedeemedBillType, lastRedeemedHours } = this.data
     this.setData({ showSuccessModal: false })
+    const hoursParam =
+      lastRedeemedBillType === 'hourly' && lastRedeemedHours
+        ? `&hours=${lastRedeemedHours}`
+        : ''
     wx.navigateTo({
-      url: `${routes.bookingIndex}?storeId=${storeId}&billType=${lastRedeemedBillType || 'hourly'}`,
+      url: `${routes.bookingIndex}?storeId=${storeId}&billType=${lastRedeemedBillType || 'hourly'}${hoursParam}`,
       fail: () => wx.navigateTo({ url: routes.profileCards }),
     })
   },

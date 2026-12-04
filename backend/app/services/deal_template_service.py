@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.data.deal_templates import DEAL_MAPPING_TEMPLATES
@@ -36,7 +36,16 @@ def import_deal_templates(
     updated = 0
     skipped = 0
     for deal_id, name, reward_type, value, ns, ne in DEAL_MAPPING_TEMPLATES:
-        row = db.scalar(select(MeituanDealMapping).where(MeituanDealMapping.deal_id == deal_id))
+        row = db.scalar(
+            select(MeituanDealMapping).where(
+                MeituanDealMapping.deal_id == deal_id,
+                MeituanDealMapping.platform == platform,
+                or_(
+                    MeituanDealMapping.store_id == store_id,
+                    MeituanDealMapping.store_id.is_(None),
+                ),
+            )
+        )
         if row:
             if overwrite:
                 row.store_id = store_id
