@@ -27,7 +27,7 @@ from app.services.deal_mapping_service import (
     mapping_limit_per_user,
     mark_pending_resolved_by_deal_id,
     record_pending_deal,
-    sync_mapping_hours_from_title,
+    sync_mapping_from_title,
     user_redeemed_deal_count,
 )
 from app.services.douyin import DouyinService, parse_douyin_voucher_expire_date, use_douyin_official
@@ -255,7 +255,7 @@ async def _exchange(
         db.flush()
         db.refresh(mapping)
     else:
-        if sync_mapping_hours_from_title(mapping, ticket_name):
+        if sync_mapping_from_title(mapping, ticket_name):
             db.flush()
         if not getattr(mapping, "limit_per_user", 0) and guess_limit_per_user_from_name(
             ticket_name or mapping.deal_name or ""

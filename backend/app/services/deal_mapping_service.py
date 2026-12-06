@@ -110,6 +110,24 @@ def sync_mapping_hours_from_title(mapping: MeituanDealMapping, ticket_name: str)
     return False
 
 
+_GENERIC_UPSTREAM_TITLES = frozenset({"抖音团购", "美团团购"})
+
+
+def sync_mapping_from_title(mapping: MeituanDealMapping, ticket_name: str) -> bool:
+    """核销时自动刷新上游最新团购名称；小时卡同时在安全条件下同步小时数，不覆盖人工特设数值。"""
+    changed = sync_mapping_hours_from_title(mapping, ticket_name)
+    title = (ticket_name or "").strip()[:200]
+    if not title:
+        return changed
+    old_name = (mapping.deal_name or "").strip()
+    if old_name and title in _GENERIC_UPSTREAM_TITLES:
+        return changed
+    if old_name != title:
+        mapping.deal_name = title
+        changed = True
+    return changed
+
+
 def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
     """根据团购名称推断权益类型（供后台待配置项及新团购自动建映射参考）。"""
     if not name:

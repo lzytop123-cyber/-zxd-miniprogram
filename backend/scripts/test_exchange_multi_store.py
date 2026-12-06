@@ -212,6 +212,39 @@ class ExchangeMultiStoreTests(unittest.TestCase):
         self.assertEqual(r3.data["remaining_hours"], 5.0)
         self.db.refresh(m_custom)
         self.assertEqual(m_custom.reward_value, 5)
+        self.assertEqual(m_custom.deal_name, "自习室3小时")
+
+        r4 = self._redeem_meituan("MT000044", 1, "300007", "自习室4小时")
+        self.assertEqual(r4.data["remaining_hours"], 5.0)
+        self.db.refresh(m_custom)
+        self.assertEqual(m_custom.reward_value, 5)
+        self.assertEqual(m_custom.deal_name, "自习室4小时")
+
+    def test_non_hourly_mapping_refreshes_latest_title_without_changing_reward(self):
+        m_month = MeituanDealMapping(
+            store_id=None,
+            deal_id="5228034327",
+            deal_name="开业特惠 | 专属月卡 | 位置不限",
+            reward_type=RewardType.month_pass,
+            reward_value=30,
+            platform=1,
+            is_active=1,
+        )
+        self.db.add(m_month)
+        self.db.commit()
+
+        new_title = "开业特惠月卡 | 全区域任选*限量*活动随时结束"
+        res = self._redeem_meituan("MT000045", 2, "5228034327", new_title)
+        self.assertEqual(res.data["card_name"], new_title)
+        self.db.refresh(m_month)
+        self.assertEqual(m_month.deal_name, new_title)
+        self.assertEqual(m_month.reward_type, RewardType.month_pass)
+        self.assertEqual(m_month.reward_value, 30)
+
+        # 通用兜底占位名不覆盖已有真实商品名
+        self._redeem_meituan("MT000046", 2, "5228034327", "美团团购")
+        self.db.refresh(m_month)
+        self.assertEqual(m_month.deal_name, new_title)
 
     def test_admin_deal_mapping_scope_and_universal_update(self):
         m_univ = MeituanDealMapping(
