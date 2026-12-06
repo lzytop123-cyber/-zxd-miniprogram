@@ -325,9 +325,10 @@ const allMenu = [
   {
     title: '套餐 · 团购', icon: Ticket,
     children: [
-      { title: '兑换记录', path: '/exchange-records' },
-      { title: '团购映射', path: '/deal-mappings' },
+      { title: '小程序套餐', path: '/card-packages' },
       { title: '套餐购买', path: '/card-purchase-orders' },
+      { title: '团购映射', path: '/deal-mappings' },
+      { title: '兑换记录', path: '/exchange-records' },
       { title: '兑换规则', path: '/exchange-setting' },
       { title: '优惠券', path: '/coupons' },
     ],

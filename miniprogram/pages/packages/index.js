@@ -201,28 +201,41 @@ Page({
     auth.goLogin('/pages/packages/index')
   },
 
+  _findPackageById(id) {
+    if (id == null || id === '') return null
+    const numId = Number(id)
+    return (
+      (this.data.packages || []).find((p) => Number(p.id) === numId) ||
+      (this.data.displayPackages || []).find((p) => Number(p.id) === numId) ||
+      null
+    )
+  },
+
   buy(e) {
+    const pkgId = e?.currentTarget?.dataset?.id
     const billType = e?.currentTarget?.dataset?.type || this.data.detail?.bill_type
-    if (!billType) return
+    const pkg = this._findPackageById(pkgId) || (this.data.detail?.id ? this.data.detail : null)
+    const target = pkg || (billType ? { bill_type: billType } : null)
+    if (!target) return
     if (!auth.requireLogin('/pages/packages/index')) return
     const store = (this.data.stores || []).find((s) => s.id === this.data.storeId)
     if (store && store.benefits_isolated) {
-      this.doPurchase(billType, 'wechat')
+      this.doPurchase(target, 'wechat')
       return
     }
     wx.showActionSheet({
       itemList: ['微信支付', '余额支付'],
       success: (res) => {
         const payType = res.tapIndex === 1 ? 'balance' : 'wechat'
-        this.doPurchase(billType, payType)
+        this.doPurchase(target, payType)
       },
     })
   },
 
   buyFromDetail(e) {
-    const billType = this.data.detail?.bill_type
+    const detail = this.data.detail
     const payType = e?.currentTarget?.dataset?.pay || 'wechat'
-    if (!billType) return
+    if (!detail || (!detail.id && !detail.bill_type)) return
     const store = (this.data.stores || []).find((s) => Number(s.id) === Number(this.data.storeId))
     if (payType === 'balance' && (store?.benefits_isolated || !this.data.canUseBalance)) {
       wx.showToast({ title: '该门店暂不支持余额支付', icon: 'none' })
@@ -230,20 +243,28 @@ Page({
     }
     if (!auth.requireLogin('/pages/packages/index')) return
     this.closeDetail()
-    this.doPurchase(billType, payType)
+    this.doPurchase(detail, payType)
   },
 
-  async doPurchase(billType, payType = 'wechat') {
+  async doPurchase(pkgOrBillType, payType = 'wechat') {
     const { storeId, buying } = this.data
-    if (buying || !storeId || !billType) return
+    const pkg = typeof pkgOrBillType === 'string'
+      ? { bill_type: pkgOrBillType }
+      : (pkgOrBillType || {})
+    const packageId = pkg.package_id || pkg.id || null
+    const billType = pkg.card_type || pkg.bill_type || null
+    if (buying || !storeId || (!packageId && !billType)) return
 
     this.setData({ buying: true })
     wx.showLoading({ title: '提交订单...' })
     try {
+      const payload = { store_id: storeId, pay_type: payType }
+      if (packageId) payload.package_id = Number(packageId)
+      if (billType) payload.bill_type = billType
       const res = await request({
         url: '/card/purchase',
         method: 'POST',
-        data: { store_id: storeId, bill_type: billType, pay_type: payType },
+        data: payload,
       })
 
       let confirmed = res
@@ -261,7 +282,15 @@ Page({
       wx.hideLoading()
       invalidateCache('/user/cards')
       await requestCardExpireSubscribe({ force: true })
-      const cardName = (confirmed && confirmed.card_name) || res.card_name || res.label || '期限卡'
+      const cardName = (confirmed && confirmed.card_name) || res.card_name || res.label || pkg.label || pkg.title || '期限卡'
+      const finalType = (confirmed && confirmed.card_type) || res.card_type || billType || 'hourly'
+      const finalHours = Number((confirmed && confirmed.hours) ?? res.hours ?? pkg.hours ?? 0)
+      const isMultiUse = Boolean(
+        (confirmed && confirmed.allow_multi_use != null ? confirmed.allow_multi_use : null) ??
+        (res.allow_multi_use != null ? res.allow_multi_use : null) ??
+        pkg.allow_multi_use ??
+        pkg.hourlyMultiUse
+      )
       wx.showModal({
         title: '购买成功',
         content: `已购买：${cardName}`,
@@ -270,8 +299,16 @@ Page({
         confirmColor: '#2D6A4F',
         success: (r) => {
           if (r.confirm) {
-            const targetBill = billType === 'night_monthly' ? 'night' : billType
-            wx.navigateTo({ url: `${routes.bookingIndex}?storeId=${storeId}&billType=${targetBill}` })
+            const targetBill = finalType === 'night_monthly' ? 'night' : finalType
+            const hoursParam =
+              targetBill === 'hourly' &&
+              !isMultiUse &&
+              Number.isFinite(finalHours) &&
+              finalHours >= 1 &&
+              finalHours <= 12
+                ? `&hours=${Math.floor(finalHours)}`
+                : ''
+            wx.navigateTo({ url: `${routes.bookingIndex}?storeId=${storeId}&billType=${targetBill}${hoursParam}` })
           } else {
             wx.navigateTo({ url: routes.profileCards })
           }

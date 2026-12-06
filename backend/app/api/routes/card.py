@@ -1,6 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 import logging
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -10,13 +11,27 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.prod import block_mock_in_production
 from app.db.session import get_db
-from app.models import BillType, CardPurchaseOrder, PayType, PeriodCard, PricingRule, Store, User
+from app.models import (
+    BillType,
+    CardPackage,
+    CardPurchaseOrder,
+    CardType,
+    PayType,
+    PeriodCard,
+    PricingRule,
+    Store,
+    User,
+)
 from app.schemas.common import ResponseModel
 from app.services.booking import add_wallet_log
 from app.services.card_service import (
     BILL_TYPE_LABELS,
+    CARD_TYPE_TO_BILL,
     PURCHASABLE_BILL_TYPES,
+    PURCHASABLE_CARD_TYPES,
+    effective_package_valid_days,
     fulfill_card_purchase,
+    hourly_allows_multi_booking,
 )
 from app.services.pay_account import assert_store_allows_pay_type, resolve_pay_account
 from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
@@ -25,38 +40,56 @@ router = APIRouter(prefix="/card", tags=["期限卡"])
 logger = logging.getLogger(__name__)
 
 
-class CardPackageItem(BaseModel):
-    bill_type: str
-    label: str
-    price: float
-    remark: str | None = None
-    valid_days: int | None = None
-    session_count: int | None = None
-    pricing_rule_id: int
-
-
 class CardPurchaseRequest(BaseModel):
     store_id: int
-    bill_type: BillType
+    package_id: int | None = None
+    bill_type: BillType | None = None
     pay_type: PayType = PayType.wechat
 
 
-def _session_count(rule: PricingRule) -> int | None:
-    if rule.bill_type != BillType.session:
-        return None
-    return rule.valid_days or 10
+def _time_hm(value) -> str | None:
+    return value.strftime("%H:%M") if value else None
 
 
-def _package_item(rule: PricingRule) -> dict:
-    label = BILL_TYPE_LABELS.get(rule.bill_type, rule.bill_type.value)
+def _package_item(pkg: CardPackage) -> dict:
+    ct = pkg.card_type
+    quota = int(pkg.quota_value or 1)
+    valid_days = effective_package_valid_days(ct, quota, pkg.valid_days)
     return {
-        "bill_type": rule.bill_type.value,
-        "label": label,
-        "price": float(rule.price),
-        "remark": rule.remark,
-        "valid_days": rule.valid_days,
-        "session_count": _session_count(rule),
-        "pricing_rule_id": rule.id,
+        "id": pkg.id,
+        "package_id": pkg.id,
+        # 兼容旧前端 wx:key="pricing_rule_id" 与 bill_type 路由跳转
+        "pricing_rule_id": pkg.id,
+        "name": pkg.name,
+        "label": pkg.name,
+        "card_type": ct.value,
+        "bill_type": ct.value,
+        "price": float(pkg.price),
+        "original_price": float(pkg.original_price) if pkg.original_price is not None else None,
+        "quota_value": quota,
+        "hours": quota if ct == CardType.hourly else None,
+        "session_count": quota if ct == CardType.session else None,
+        "pass_days": quota if ct in (CardType.daily, CardType.weekly, CardType.monthly, CardType.quarterly, CardType.night_monthly) else None,
+        "valid_days": valid_days,
+        "allow_multi_use": bool(pkg.allow_multi_use) if ct == CardType.hourly else None,
+        "night_start": _time_hm(pkg.night_start),
+        "night_end": _time_hm(pkg.night_end),
+        "badge": pkg.badge,
+        "remark": pkg.remark,
+        "sort_order": pkg.sort_order,
+    }
+
+
+def _card_purchase_result_fields(card: PeriodCard | None) -> dict:
+    if not card:
+        return {}
+    is_hourly = card.card_type == CardType.hourly
+    return {
+        "card_id": card.id,
+        "card_name": card.card_name,
+        "card_type": card.card_type.value,
+        "hours": float(card.total_hours) if is_hourly and card.total_hours is not None else None,
+        "allow_multi_use": hourly_allows_multi_booking(card) if is_hourly else None,
     }
 
 
@@ -68,22 +101,79 @@ def list_card_packages(
     store = db.get(Store, store_id)
     if not store or store.status != 1:
         raise HTTPException(status_code=404, detail="门店不存在")
-    rules = db.scalars(
-        select(PricingRule)
+    pkgs = db.scalars(
+        select(CardPackage)
         .where(
-            PricingRule.store_id == store_id,
-            PricingRule.is_active == 1,
-            PricingRule.bill_type.in_(list(PURCHASABLE_BILL_TYPES)),
+            CardPackage.store_id == store_id,
+            CardPackage.is_active == 1,
+            CardPackage.card_type.in_(list(PURCHASABLE_CARD_TYPES)),
         )
-        .order_by(PricingRule.sort_order)
+        .order_by(CardPackage.sort_order, CardPackage.id)
     ).all()
     return ResponseModel(
         data={
             "store_id": store_id,
             "store_name": store.name,
-            "items": [_package_item(r) for r in rules],
+            "items": [_package_item(p) for p in pkgs],
         }
     )
+
+
+def _resolve_purchase_target(
+    db: Session,
+    store_id: int,
+    package_id: int | None,
+    bill_type: BillType | None,
+) -> tuple[CardPackage | None, PricingRule | None]:
+    """解析购买目标：优先按 package_id 查独立套餐表，旧客户端未传时按 bill_type 兼容回退。"""
+    if package_id is not None:
+        pkg = db.scalar(
+            select(CardPackage).where(
+                CardPackage.id == package_id,
+                CardPackage.store_id == store_id,
+                CardPackage.is_active == 1,
+            )
+        )
+        if not pkg:
+            raise HTTPException(status_code=404, detail="该套餐已下架或不存在")
+        if pkg.card_type not in PURCHASABLE_CARD_TYPES:
+            raise HTTPException(status_code=400, detail="该套餐不支持在线购买")
+        return pkg, None
+
+    if bill_type is None:
+        raise HTTPException(status_code=400, detail="请选择要购买的套餐")
+
+    try:
+        target_card_type = CardType(bill_type.value)
+    except ValueError:
+        target_card_type = None
+
+    if target_card_type and target_card_type in PURCHASABLE_CARD_TYPES:
+        pkg = db.scalar(
+            select(CardPackage)
+            .where(
+                CardPackage.store_id == store_id,
+                CardPackage.card_type == target_card_type,
+                CardPackage.is_active == 1,
+            )
+            .order_by(CardPackage.sort_order, CardPackage.id)
+        )
+        if pkg:
+            return pkg, None
+
+    if bill_type not in PURCHASABLE_BILL_TYPES:
+        raise HTTPException(status_code=400, detail="该套餐不支持在线购买")
+
+    rule = db.scalar(
+        select(PricingRule).where(
+            PricingRule.store_id == store_id,
+            PricingRule.bill_type == bill_type,
+            PricingRule.is_active == 1,
+        )
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="该门店暂无此套餐定价")
+    return None, rule
 
 
 @router.post("/purchase", response_model=ResponseModel)
@@ -92,35 +182,40 @@ def purchase_card(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if body.bill_type not in PURCHASABLE_BILL_TYPES:
-        raise HTTPException(status_code=400, detail="该套餐不支持在线购买")
     store = db.get(Store, body.store_id)
     if not store or store.status != 1:
         raise HTTPException(status_code=404, detail="门店不存在")
 
-    rule = db.scalar(
-        select(PricingRule).where(
-            PricingRule.store_id == body.store_id,
-            PricingRule.bill_type == body.bill_type,
-            PricingRule.is_active == 1,
-        )
-    )
-    if not rule:
-        raise HTTPException(status_code=404, detail="该门店暂无此套餐定价")
+    pkg, rule = _resolve_purchase_target(db, body.store_id, body.package_id, body.bill_type)
 
     try:
         assert_store_allows_pay_type(store, body.pay_type.value)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
-    amount = Decimal(str(rule.price))
-    order_no = f"CRD{datetime.now().strftime('%Y%m%d%H%M%S')}{user.id}"
+    if pkg is not None:
+        amount = Decimal(str(pkg.price))
+        order_bill_type = CARD_TYPE_TO_BILL.get(pkg.card_type, BillType.custom)
+        label = pkg.name
+        order_package_id = pkg.id
+        order_pricing_rule_id = None
+    else:
+        assert rule is not None
+        amount = Decimal(str(rule.price))
+        order_bill_type = rule.bill_type
+        label = BILL_TYPE_LABELS.get(rule.bill_type, rule.bill_type.value)
+        order_package_id = None
+        order_pricing_rule_id = rule.id
+
+    order_no = f"CRD{datetime.now().strftime('%Y%m%d%H%M%S')}{user.id}{uuid.uuid4().hex[:4].upper()}"
     order = CardPurchaseOrder(
         order_no=order_no,
         user_id=user.id,
         store_id=body.store_id,
-        bill_type=body.bill_type,
-        pricing_rule_id=rule.id,
+        bill_type=order_bill_type,
+        package_id=order_package_id,
+        package_name=label,
+        pricing_rule_id=order_pricing_rule_id,
         amount=amount,
         pay_type=body.pay_type,
         pay_status=0,
@@ -128,7 +223,6 @@ def purchase_card(
     db.add(order)
     db.flush()
 
-    label = BILL_TYPE_LABELS.get(body.bill_type, body.bill_type.value)
     description = f"知行岛{label}-{store.name}"
 
     if body.pay_type == PayType.balance:
@@ -145,8 +239,8 @@ def purchase_card(
             data={
                 "order_no": order_no,
                 "pay_type": PayType.balance.value,
-                "card_id": card.id,
-                "card_name": card.card_name,
+                "label": label,
+                **_card_purchase_result_fields(card),
             },
         )
 
@@ -184,6 +278,9 @@ def purchase_card(
             "pay_type": PayType.wechat.value,
             "wechat_pay": client_pay,
             "label": label,
+            "card_type": order_bill_type.value,
+            "hours": int(pkg.quota_value) if pkg and pkg.card_type == CardType.hourly else None,
+            "allow_multi_use": bool(pkg.allow_multi_use) if pkg and pkg.card_type == CardType.hourly else None,
         }
     )
 
@@ -207,13 +304,17 @@ def mock_purchase_card(
         card = db.get(PeriodCard, order.period_card_id)
         return ResponseModel(
             message="已购买",
-            data={"card_id": order.period_card_id, "card_name": card.card_name if card else None},
+            data={
+                "card_id": order.period_card_id,
+                "card_name": card.card_name if card else order.package_name,
+                **_card_purchase_result_fields(card),
+            },
         )
     card = fulfill_card_purchase(db, order)
     db.commit()
     return ResponseModel(
         message="购买成功",
-        data={"card_id": card.id, "card_name": card.card_name},
+        data=_card_purchase_result_fields(card),
     )
 
 
@@ -239,7 +340,8 @@ def confirm_purchase_card(
             data={
                 "order_no": order.order_no,
                 "card_id": order.period_card_id,
-                "card_name": card.card_name if card else None,
+                "card_name": card.card_name if card else order.package_name,
+                **_card_purchase_result_fields(card),
             },
         )
 
@@ -264,7 +366,6 @@ def confirm_purchase_card(
         message="购买成功",
         data={
             "order_no": order.order_no,
-            "card_id": card.id,
-            "card_name": card.card_name,
+            **_card_purchase_result_fields(card),
         },
     )

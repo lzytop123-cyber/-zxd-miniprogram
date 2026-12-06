@@ -50,6 +50,9 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE stores ADD COLUMN seat_map_mode VARCHAR(20) DEFAULT 'legacy'",
     "ALTER TABLE admin_users ADD COLUMN permissions JSON",
     "ALTER TABLE stores ADD COLUMN coupon_provider VARCHAR(20)",
+    "ALTER TABLE period_cards ADD COLUMN allow_multi_use INTEGER",
+    "ALTER TABLE card_purchase_orders ADD COLUMN package_id INTEGER",
+    "ALTER TABLE card_purchase_orders ADD COLUMN package_name VARCHAR(100)",
 ]
 
 # 性能索引（存量库补建；已存在时忽略）
@@ -169,6 +172,7 @@ def run_schema_migrations(db: Session) -> dict:
             AdminOperationLog,
             AssistantChatLog,
             AssistantUsageDaily,
+            CardPackage,
             MarketCategory,
             MarketContactRequest,
             MarketFavorite,
@@ -191,6 +195,7 @@ def run_schema_migrations(db: Session) -> dict:
         )
 
         for model in (
+            CardPackage,
             PayAccount,
             StoreSeatMap,
             AdminOperationLog,
@@ -224,6 +229,16 @@ def run_schema_migrations(db: Session) -> dict:
             ensure_market_categories(db)
         except Exception as exc:
             errors.append(f"seed market categories: {exc.__class__.__name__}")
+        try:
+            from app.services.card_service import backfill_card_packages_from_pricing
+
+            migrated_pkgs = backfill_card_packages_from_pricing(db)
+            if migrated_pkgs:
+                db.commit()
+                applied.append(f"backfill_card_packages:{migrated_pkgs}")
+        except Exception as exc:
+            db.rollback()
+            errors.append(f"backfill card packages: {exc.__class__.__name__}")
     except Exception as exc:
         errors.append(f"create tables: {exc.__class__.__name__}")
 

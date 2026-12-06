@@ -35,7 +35,7 @@
         </template>
       </el-table-column>
       <el-table-column prop="store_name" label="门店" width="140" />
-      <el-table-column prop="bill_type_label" label="套餐" width="100" />
+      <el-table-column prop="bill_type_label" label="套餐" min-width="140" show-overflow-tooltip />
       <el-table-column prop="amount" label="金额" width="80">
         <template #default="{ row }">¥{{ row.amount }}</template>
       </el-table-column>

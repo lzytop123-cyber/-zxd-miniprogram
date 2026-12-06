@@ -315,6 +315,8 @@ class PeriodCard(Base):
     end_date: Mapped[date | None] = mapped_column(Date)
     remaining_hours: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
     total_hours: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
+    # 小时卡是否支持分次预约扣减：NULL=按历史规则(>=50h可分次)；1=可分次；0=一次性核销
+    allow_multi_use: Mapped[int | None] = mapped_column(Integer)
     daily_start: Mapped[time | None] = mapped_column(Time)
     daily_end: Mapped[time | None] = mapped_column(Time)
     source: Mapped[CardSource] = mapped_column(Enum(CardSource), default=CardSource.purchase)
@@ -323,6 +325,38 @@ class PeriodCard(Base):
     remark: Mapped[str | None] = mapped_column(String(200))
     expire_reminded_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class CardPackage(Base):
+    """小程序「套餐选购」独立可售卡套餐（与预约按需单价解耦，支持同卡种多档位）。"""
+
+    __tablename__ = "card_packages"
+    __table_args__ = (
+        Index("ix_card_packages_store_active", "store_id", "is_active"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(Integer, ForeignKey("stores.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    card_type: Mapped[CardType] = mapped_column(Enum(CardType), nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    original_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    # 额度：小时卡=小时数；次卡=次数；天/周/月/季/夜读卡=连续天数
+    quota_value: Mapped[int] = mapped_column(Integer, default=1)
+    # 卡面效期自然天数；为空时使用系统标准默认效期
+    valid_days: Mapped[int | None] = mapped_column(Integer)
+    # 仅小时卡生效：1=可分次按实际时长扣减，0=一次性核销
+    allow_multi_use: Mapped[int] = mapped_column(Integer, default=0)
+    night_start: Mapped[time | None] = mapped_column(Time)
+    night_end: Mapped[time | None] = mapped_column(Time)
+    badge: Mapped[str | None] = mapped_column(String(40))
+    remark: Mapped[str | None] = mapped_column(String(200))
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.now, onupdate=datetime.now
+    )
 
 
 class CardPurchaseOrder(Base):
@@ -335,6 +369,8 @@ class CardPurchaseOrder(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
     store_id: Mapped[int] = mapped_column(Integer, ForeignKey("stores.id"), nullable=False)
     bill_type: Mapped[BillType] = mapped_column(Enum(BillType), nullable=False)
+    package_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("card_packages.id"))
+    package_name: Mapped[str | None] = mapped_column(String(100))
     pricing_rule_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("pricing_rules.id"))
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     pay_type: Mapped[PayType] = mapped_column(Enum(PayType), nullable=False)

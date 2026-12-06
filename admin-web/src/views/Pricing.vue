@@ -15,6 +15,19 @@
       </div>
     </template>
 
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 14px"
+    >
+      <template #title>
+        本页维护预约页的按需计费单价（如按小时单价、续时单价等）。如需上架小程序「套餐选购」页售卖的 4 小时卡、50 小时卡、次卡、月卡等多档套餐，请前往
+        <el-button link type="primary" @click="$router.push('/card-packages')">小程序套餐管理</el-button>
+        。
+      </template>
+    </el-alert>
+
     <el-table :data="list" v-loading="loading" stripe>
       <el-table-column prop="bill_type" label="计费类型" width="110">
         <template #default="{ row }">{{ billLabel(row.bill_type) }}</template>

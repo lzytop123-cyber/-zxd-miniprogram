@@ -1,8 +1,12 @@
 function hourlyAllowsMultiUse(card) {
-  if (!card || card.card_type !== 'hourly') return false
+  if (!card) return false
+  const type = card.card_type || card.bill_type
+  if (type !== 'hourly') return false
+  if (typeof card.allow_multi_use === 'boolean') return card.allow_multi_use
+  if (card.allow_multi_use === 0 || card.allow_multi_use === 1) return Boolean(card.allow_multi_use)
   if (card.total_hours != null) return Number(card.total_hours) >= 50
   if (Number(card.remaining_hours) >= 50) return true
-  const name = card.card_name || ''
+  const name = card.card_name || card.name || card.label || ''
   return name.includes('50') && name.includes('小时')
 }
 
@@ -177,17 +181,19 @@ const CARD_DETAIL_LINES = {
 
 const PKG_CATEGORY_TABS = [
   { key: 'all', label: '全部' },
-  { key: 'duration', label: '时长卡', types: ['daily', 'weekly', 'monthly', 'quarterly'] },
+  { key: 'hourly', label: '小时卡', types: ['hourly'] },
   { key: 'session', label: '次卡', types: ['session'] },
+  { key: 'duration', label: '期限卡', types: ['daily', 'weekly', 'monthly', 'quarterly'] },
   { key: 'night', label: '夜读', types: ['night_monthly'] },
 ]
 
 const PKG_HINTS = {
-  daily: { tag: '1天内有效', rule: '全天不限时，用一次即核销' },
+  hourly: { tag: '按小时抵扣', rule: '按小时选座预约抵扣' },
+  daily: { tag: '单日全天', rule: '全天不限时，用一次即核销' },
   weekly: { tag: '效期见卡面', rule: '效期内须一次预约连续 7 天' },
   monthly: { tag: '效期见卡面', rule: '效期内须一次预约连续 30 天' },
-  quarterly: { tag: '90天内有效', rule: '90天内完成一次预约即核销' },
-  session: { tag: '按次扣减', rule: '连选N天扣N次' },
+  quarterly: { tag: '90天连约', rule: '效期内须一次预约连续 90 天' },
+  session: { tag: '按次扣减', rule: '按自然日扣次，连选N天扣N次' },
   night_monthly: { tag: '30天夜读', rule: '效期内须连续 30 天 · ' + OFFICE_NIGHT_USAGE_RULE },
 }
 
@@ -567,63 +573,152 @@ function buildCardDetail(card) {
   }
 }
 
+function formatPriceText(val) {
+  const num = Number(val)
+  if (!Number.isFinite(num)) return '0'
+  return num % 1 === 0 ? String(num) : num.toFixed(2)
+}
+
 function packageFaceValidityDays(item) {
-  const billType = item.bill_type
+  if (item.package_id != null && item.valid_days != null && Number(item.valid_days) > 0) {
+    return Number(item.valid_days)
+  }
+  const billType = item.card_type || item.bill_type
+  if (billType === 'hourly') {
+    const h = Number(item.hours || item.quota_value || 0)
+    return h >= 50 ? 180 : 90
+  }
   if (billType === 'session') {
-    const count = item.session_count || item.valid_days || 10
+    const count = item.session_count || item.quota_value || item.valid_days || 10
     const map = CARD_FACE_VALIDITY_DAYS.session
     return map[count] || map._default
+  }
+  if (billType === 'daily') {
+    const days = Number(item.pass_days || item.quota_value || 1)
+    return days > 1 ? 15 : CARD_FACE_VALIDITY_DAYS.daily
   }
   return CARD_FACE_VALIDITY_DAYS[billType] || null
 }
 
 function enrichPackage(item) {
-  const hint = PKG_HINTS[item.bill_type] || {}
-  const sessionCount = item.session_count
+  const cardType = item.card_type || item.bill_type
+  const hint = PKG_HINTS[cardType] || {}
+  const faceDays = packageFaceValidityDays(item)
+  const quota = Number(item.quota_value || item.hours || item.session_count || item.pass_days || 0)
+  const multiUse = cardType === 'hourly' ? hourlyAllowsMultiUse(item) : false
   let tag = hint.tag
+  let defaultRule = hint.rule || '购买后进「我的期限卡」'
 
-  if (item.bill_type === 'session') {
-    const count = sessionCount || item.valid_days || 10
-    const faceDays = packageFaceValidityDays(item)
-    tag = faceDays ? `${faceDays}天效期 · 含${count}次` : `含 ${count} 次`
-  } else {
-    const faceDays = packageFaceValidityDays(item)
-    if (faceDays) {
-      tag = `${faceDays}天效期`
-    } else if (item.bill_type === 'daily') {
-      tag = hint.tag
+  if (cardType === 'hourly') {
+    const h = Number(item.hours || quota || 4)
+    const parts = [`${h}小时`]
+    if (faceDays) parts.push(`${faceDays}天效期`)
+    parts.push(multiUse ? '可分次' : '一次性核销')
+    tag = parts.join(' · ')
+    defaultRule = multiUse
+      ? '按实际预约时长扣减，有效期内可多次使用'
+      : `可约 ≤${h} 小时，预约完成一次性核销`
+  } else if (cardType === 'session') {
+    const count = Number(item.session_count || quota || item.valid_days || 10)
+    tag = faceDays ? `含${count}次 · ${faceDays}天效期` : `含 ${count} 次`
+  } else if (cardType === 'daily') {
+    const days = Number(item.pass_days || quota || 1)
+    if (days > 1) {
+      tag = faceDays ? `连续${days}天 · ${faceDays}天效期` : `连续 ${days} 天`
+      defaultRule = `效期内须一次预约连续 ${days} 天（不可拆分）`
+    } else {
+      tag = faceDays ? `单日全天 · ${faceDays}天效期` : hint.tag
     }
+  } else if (['weekly', 'monthly', 'quarterly', 'night_monthly'].includes(cardType)) {
+    const span = Number(item.pass_days || quota || 0)
+    const parts = []
+    if (span > 0) parts.push(`连续${span}天`)
+    if (faceDays) parts.push(`${faceDays}天效期`)
+    if (parts.length) tag = parts.join(' · ')
+    if (span > 0) {
+      defaultRule = cardType === 'night_monthly'
+        ? `效期内须连续 ${span} 天 · ${OFFICE_NIGHT_USAGE_RULE}`
+        : `效期内须一次预约连续 ${span} 天`
+    }
+  } else if (faceDays) {
+    tag = `${faceDays}天效期`
   }
 
-  const priceText = Number(item.price).toFixed(item.price % 1 === 0 ? 0 : 2)
-  const ruleText = item.remark || hint.rule || '购买后进「我的期限卡」'
+  const priceText = formatPriceText(item.price)
+  const origNum = item.original_price != null ? Number(item.original_price) : null
+  const originalPriceText = origNum != null && origNum > Number(item.price) ? formatPriceText(origNum) : ''
+  const ruleText = item.remark || defaultRule
+  const pkgId = item.id || item.package_id || item.pricing_rule_id
 
   return {
     ...item,
+    id: pkgId,
+    package_id: item.package_id || pkgId,
+    card_type: cardType,
+    bill_type: item.bill_type || cardType,
+    label: item.name || item.label || TYPE_LABELS[cardType] || '套餐卡',
+    badgeText: item.badge || '',
     tagText: tag || '',
     ruleText,
     priceText,
+    originalPriceText,
+    hourlyMultiUse: multiUse,
   }
 }
 
 function buildPackageDetail(pkg) {
+  const cardType = pkg.card_type || pkg.bill_type
   const lines = []
   const faceDays = packageFaceValidityDays(pkg)
   if (faceDays) {
-    lines.push(`兑换后 ${faceDays} 天效期内可预约`)
+    lines.push(`购买后 ${faceDays} 天效期内可预约使用`)
   } else if (pkg.tagText) {
     lines.push(pkg.tagText)
   }
+
+  if (cardType === 'hourly') {
+    const h = Number(pkg.hours || pkg.quota_value || 4)
+    if (hourlyAllowsMultiUse(pkg)) {
+      lines.push(`共含 ${h} 小时学习时长，支持多次预约按实际时长扣减`)
+    } else {
+      lines.push(`含 ${h} 小时时长，可约 ≤${h} 小时，预约完成一次性核销`)
+    }
+  } else if (cardType === 'session') {
+    const count = Number(pkg.session_count || pkg.quota_value || 10)
+    lines.push(`共含 ${count} 次，按自然日扣次，有效期内可多次预约`)
+  } else if (cardType === 'daily') {
+    const days = Number(pkg.pass_days || pkg.quota_value || 1)
+    if (days > 1) {
+      lines.push(`须一次预约连续 ${days} 天（不可拆分），预约后该卡核销`)
+    } else {
+      lines.push('全天不限时，效期内预约一次即核销')
+    }
+  } else if (cardType === 'night_monthly') {
+    const span = Number(pkg.pass_days || pkg.quota_value || 30)
+    lines.push(OFFICE_NIGHT_USAGE_RULE)
+    lines.push(`预约时选「夜读」，须一次约满连续 ${span} 天`)
+  } else if (['weekly', 'monthly', 'quarterly'].includes(cardType)) {
+    const span = Number(pkg.pass_days || pkg.quota_value || (cardType === 'weekly' ? 7 : cardType === 'monthly' ? 30 : 90))
+    lines.push(`效期内须一次预约连续 ${span} 天，预约后该卡核销`)
+  } else {
+    lines.push(...(CARD_DETAIL_LINES[cardType] || []))
+  }
+
   if (pkg.remark) lines.push(pkg.remark)
-  lines.push(...(CARD_DETAIL_LINES[pkg.bill_type] || []))
-  if (!pkg.remark) lines.push('购买后进「我的期限卡」')
+  lines.push('购买成功后自动存入「我的期限卡」')
 
   return {
     mode: 'buy',
-    title: pkg.label,
+    id: pkg.id || pkg.package_id || pkg.pricing_rule_id,
+    package_id: pkg.package_id || pkg.id,
+    title: pkg.label || pkg.name,
     subtitle: `¥${pkg.priceText}`,
+    originalPriceText: pkg.originalPriceText || '',
     lines,
-    bill_type: pkg.bill_type,
+    card_type: cardType,
+    bill_type: pkg.bill_type || cardType,
+    hours: pkg.hours || (cardType === 'hourly' ? Number(pkg.quota_value || 0) : null),
+    allow_multi_use: cardType === 'hourly' ? hourlyAllowsMultiUse(pkg) : null,
     priceText: pkg.priceText,
   }
 }
@@ -631,7 +726,7 @@ function buildPackageDetail(pkg) {
 function filterPackages(packages, tabKey) {
   const tab = PKG_CATEGORY_TABS.find((t) => t.key === tabKey) || PKG_CATEGORY_TABS[0]
   if (tab.key === 'all') return packages
-  return packages.filter((p) => tab.types.includes(p.bill_type))
+  return packages.filter((p) => tab.types.includes(p.card_type || p.bill_type))
 }
 
 module.exports = {

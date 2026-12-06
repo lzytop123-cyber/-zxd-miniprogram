@@ -1988,6 +1988,7 @@ class AdminIssuePeriodCardRequest(BaseModel):
     valid_days: int | None = None
     card_name: str | None = None
     remark: str | None = None
+    allow_multi_use: bool | None = None
 
 
 class AdminUpdatePeriodCardRequest(BaseModel):
@@ -1998,6 +1999,7 @@ class AdminUpdatePeriodCardRequest(BaseModel):
     extend_days: int | None = None
     remaining_hours: float | None = None
     total_hours: float | None = None
+    allow_multi_use: bool | None = None
     remaining_sessions: int | None = None
     total_sessions: int | None = None
     remark: str | None = None
@@ -2024,6 +2026,7 @@ def issue_period_card_admin(
             valid_days=body.valid_days,
             card_name=body.card_name,
             remark=body.remark,
+            allow_multi_use=body.allow_multi_use,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -2072,6 +2075,7 @@ def update_period_card_admin(
             extend_days=body.extend_days,
             remaining_hours=Decimal(str(body.remaining_hours)) if body.remaining_hours is not None else None,
             total_hours=Decimal(str(body.total_hours)) if body.total_hours is not None else None,
+            allow_multi_use=body.allow_multi_use,
             remaining_sessions=body.remaining_sessions,
             total_sessions=body.total_sessions,
             remark=body.remark,
@@ -2122,7 +2126,9 @@ def list_card_purchase_orders_admin(
             "store_id": order.store_id,
             "store_name": store.name if store else None,
             "bill_type": order.bill_type.value,
-            "bill_type_label": BILL_TYPE_LABELS.get(order.bill_type, order.bill_type.value),
+            "bill_type_label": order.package_name or (card.card_name if card else None) or BILL_TYPE_LABELS.get(order.bill_type, order.bill_type.value),
+            "package_id": order.package_id,
+            "package_name": order.package_name,
             "amount": float(order.amount),
             "pay_type": order.pay_type.value if order.pay_type else None,
             "pay_status": order.pay_status,

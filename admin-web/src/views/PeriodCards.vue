@@ -84,12 +84,17 @@
       <el-table-column label="类型" width="90">
         <template #default="{ row }">{{ cardTypeLabel(row.card_type) }}</template>
       </el-table-column>
-      <el-table-column label="余量" width="120">
+      <el-table-column label="余量" width="135">
         <template #default="{ row }">
-          <span v-if="row.remaining_hours != null">{{ row.remaining_hours }}小时</span>
-          <span v-if="row.total_hours != null" class="sub"> / 共{{ row.total_hours }}h</span>
-          <span v-else-if="row.remaining_sessions != null">{{ row.remaining_sessions }}次</span>
-          <span v-else>-</span>
+          <div>
+            <span v-if="row.remaining_hours != null">{{ row.remaining_hours }}小时</span>
+            <span v-if="row.total_hours != null" class="sub"> / 共{{ row.total_hours }}h</span>
+            <span v-else-if="row.remaining_sessions != null">{{ row.remaining_sessions }}次</span>
+            <span v-else>-</span>
+          </div>
+          <div v-if="row.card_type === 'hourly' && row.allow_multi_use != null" class="sub">
+            {{ row.allow_multi_use ? '可分次扣减' : '一次性核销' }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="有效期" min-width="230">
@@ -176,6 +181,12 @@
           <el-input-number v-model="issueForm.reward_value" :min="1" style="width:100%" />
           <div class="hint">小时卡=小时数；次卡=次数；天卡=使用天数（填1为单日卡，默认90天内任选1天使用）；周/月/季/夜读=连约天数</div>
         </el-form-item>
+        <el-form-item v-if="issueForm.card_type === 'hourly'" label="核销方式">
+          <el-radio-group v-model="issueForm.allow_multi_use">
+            <el-radio :value="false">一次性核销</el-radio>
+            <el-radio :value="true">可分次按实扣减</el-radio>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="有效天数">
           <el-input-number v-model="issueForm.valid_days" :min="1" placeholder="留空按默认" style="width:100%" />
           <div class="quick-chips">
@@ -218,6 +229,12 @@
         </el-form-item>
         <el-form-item v-if="editForm.card_type === 'hourly'" label="总小时">
           <el-input-number v-model="editForm.total_hours" :min="0" :step="0.5" :precision="1" style="width:100%" />
+        </el-form-item>
+        <el-form-item v-if="editForm.card_type === 'hourly'" label="核销方式">
+          <el-radio-group v-model="editForm.allow_multi_use">
+            <el-radio :value="false">一次性核销</el-radio>
+            <el-radio :value="true">可分次按实扣减</el-radio>
+          </el-radio-group>
         </el-form-item>
         <el-form-item v-if="editForm.card_type === 'session'" label="剩余次数">
           <el-input-number v-model="editForm.remaining_sessions" :min="0" style="width:100%" />
@@ -265,6 +282,7 @@ const issueForm = reactive({
   card_type: 'hourly',
   reward_value: 4,
   valid_days: null as number | null,
+  allow_multi_use: false,
   card_name: '',
   remark: '',
 })
@@ -274,6 +292,7 @@ const editForm = reactive({
   extend_days: 0,
   remaining_hours: null as number | null,
   total_hours: null as number | null,
+  allow_multi_use: false,
   remaining_sessions: null as number | null,
   remark: '',
 })
@@ -418,6 +437,7 @@ async function submitIssue() {
       valid_days: issueForm.valid_days || undefined,
       card_name: issueForm.card_name || undefined,
       remark: issueForm.remark || undefined,
+      allow_multi_use: issueForm.card_type === 'hourly' ? issueForm.allow_multi_use : undefined,
     })
     ElMessage.success(res.message || '已发放')
     issueVisible.value = false
@@ -434,6 +454,7 @@ function openEdit(row: any) {
   editForm.extend_days = 0
   editForm.remaining_hours = row.remaining_hours
   editForm.total_hours = row.total_hours
+  editForm.allow_multi_use = !!row.allow_multi_use
   editForm.remaining_sessions = row.remaining_sessions
   editForm.remark = row.remark || ''
   editVisible.value = true
@@ -450,6 +471,7 @@ async function submitEdit() {
     if (editForm.extend_days > 0) body.extend_days = editForm.extend_days
     if (editForm.remaining_hours != null) body.remaining_hours = editForm.remaining_hours
     if (editForm.total_hours != null) body.total_hours = editForm.total_hours
+    if (editForm.card_type === 'hourly') body.allow_multi_use = editForm.allow_multi_use
     if (editForm.remaining_sessions != null) body.remaining_sessions = editForm.remaining_sessions
     if (editForm.total_sessions != null) body.total_sessions = editForm.total_sessions
     const res = await http.patch(`/admin/period-cards/${editRow.value.id}`, body)

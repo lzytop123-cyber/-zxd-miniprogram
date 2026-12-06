@@ -43,6 +43,7 @@ from app.services.card_service import (
     _set_card_validity,
     card_face_validity_days,
     card_validity_api_fields,
+    hourly_allows_multi_booking,
     is_office_night_monthly_card,
     issue_period_card,
     period_pass_days,
@@ -99,6 +100,7 @@ def period_card_admin_dict(db: Session, card: PeriodCard, today: date | None = N
         "card_type": card.card_type.value,
         "remaining_hours": float(card.remaining_hours) if card.remaining_hours is not None else None,
         "total_hours": float(card.total_hours) if card.total_hours is not None else None,
+        "allow_multi_use": hourly_allows_multi_booking(card) if card.card_type == CardType.hourly else None,
         "remaining_sessions": card.remaining_sessions,
         "total_sessions": card.total_sessions,
         "start_date": str(card.start_date) if card.start_date else None,
@@ -124,6 +126,7 @@ def issue_admin_period_card(
     valid_days: int | None = None,
     card_name: str | None = None,
     remark: str | None = None,
+    allow_multi_use: bool | None = None,
 ) -> PeriodCard:
     user = db.get(User, user_id)
     if not user:
@@ -153,6 +156,8 @@ def issue_admin_period_card(
     )
     if remark:
         card.remark = remark
+    if card_type == CardType.hourly and allow_multi_use is not None:
+        card.allow_multi_use = 1 if allow_multi_use else 0
     # 门店发放：
     # - 单日天卡（reward_value == 1）：默认保留 issue_period_card 的 90 天卡面效期，
     #   效期内任选 1 天使用；若显式传入 valid_days 则按 valid_days 设置效期。
@@ -183,6 +188,7 @@ def update_admin_period_card(
     extend_days: int | None = None,
     remaining_hours: Decimal | None = None,
     total_hours: Decimal | None = None,
+    allow_multi_use: bool | None = None,
     remaining_sessions: int | None = None,
     total_sessions: int | None = None,
     remark: str | None = None,
@@ -207,6 +213,8 @@ def update_admin_period_card(
         card.remaining_hours = remaining_hours
     if total_hours is not None:
         card.total_hours = total_hours
+    if allow_multi_use is not None and card.card_type == CardType.hourly:
+        card.allow_multi_use = 1 if allow_multi_use else 0
     if remaining_sessions is not None:
         card.remaining_sessions = remaining_sessions
     if total_sessions is not None:

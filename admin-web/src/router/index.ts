@@ -20,6 +20,7 @@ const router = createRouter({
         { path: 'booking-setting', component: () => import('../views/BookingSetting.vue') },
         { path: 'seats', component: () => import('../views/Seats.vue') },
         { path: 'reservations', component: () => import('../views/Reservations.vue') },
+        { path: 'card-packages', component: () => import('../views/CardPackages.vue') },
         { path: 'card-purchase-orders', component: () => import('../views/CardPurchaseOrders.vue') },
         { path: 'users', component: () => import('../views/Users.vue') },
         { path: 'period-cards', component: () => import('../views/PeriodCards.vue') },

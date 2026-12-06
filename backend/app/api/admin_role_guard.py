@@ -20,6 +20,8 @@ def _is_hard_denied(method: str, path: str) -> bool:
         return True
     if "/pricing/copy-to/" in path:
         return True
+    if "/card-packages/copy-to/" in path:
+        return True
     if path == "/api/admin/pay-accounts" or path.startswith("/api/admin/pay-accounts/"):
         if method in ("POST", "PUT", "PATCH", "DELETE"):
             return True

@@ -29,11 +29,17 @@
     </view>
 
     <view class="pkg-list" wx:elif="{{displayPackages.length}}">
-      <view class="pkg-ticket" wx:for="{{displayPackages}}" wx:key="pricing_rule_id">
+      <view class="pkg-ticket" wx:for="{{displayPackages}}" wx:key="id">
         <view class="pkg-deco"></view>
         <view class="pkg-head">
-          <view class="pkg-name">{{item.label}}</view>
-          <view class="pkg-price">¥<text class="pkg-price-num">{{item.priceText}}</text></view>
+          <view class="pkg-title-wrap">
+            <view class="pkg-name">{{item.label}}</view>
+            <view class="pkg-badge" wx:if="{{item.badgeText}}">{{item.badgeText}}</view>
+          </view>
+          <view class="pkg-price-wrap">
+            <view class="pkg-price">¥<text class="pkg-price-num">{{item.priceText}}</text></view>
+            <view class="pkg-orig-price" wx:if="{{item.originalPriceText}}">¥{{item.originalPriceText}}</view>
+          </view>
         </view>
         <view class="pkg-tags" wx:if="{{item.tagText}}">
           <view class="pkg-tag">{{item.tagText}}</view>
@@ -41,7 +47,7 @@
         <view class="pkg-rule">{{item.ruleText}}</view>
         <view class="pkg-foot">
           <view class="pkg-detail" data-index="{{index}}" bindtap="showPackageDetail">查看详情 ›</view>
-          <view class="pkg-buy" data-type="{{item.bill_type}}" bindtap="buy">立即购买</view>
+          <view class="pkg-buy" data-id="{{item.id}}" data-type="{{item.bill_type}}" bindtap="buy">立即购买</view>
         </view>
       </view>
     </view>

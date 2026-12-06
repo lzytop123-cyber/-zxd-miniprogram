@@ -51,6 +51,8 @@ _STORE_ID = r"\d+"
 
 PATH_RULES: list[PathRule] = [
     (lambda p: bool(re.match(rf"^/api/admin/stores/{_STORE_ID}/pricing/copy-to", p)), "pricing"),
+    (lambda p: bool(re.match(rf"^/api/admin/stores/{_STORE_ID}/card-packages/copy-to", p)), "card_orders"),
+    (lambda p: bool(re.match(rf"^/api/admin/stores/{_STORE_ID}/card-packages", p)), "card_orders"),
     ("/api/admin/stores/upload-cover", "stores"),
     (lambda p: bool(re.match(rf"^/api/admin/stores/{_STORE_ID}/live-board", p)), "live_board"),
     (lambda p: bool(re.match(rf"^/api/admin/stores/{_STORE_ID}/expiring-cards", p)), "live_board"),
@@ -79,6 +81,7 @@ PATH_RULES: list[PathRule] = [
     ("/api/admin/reservations", "reservations"),
     ("/api/admin/seats", "seats"),
     ("/api/admin/pricing", "pricing"),
+    ("/api/admin/card-packages", "card_orders"),
     ("/api/admin/card-purchase-orders", "card_orders"),
     ("/api/admin/period-cards", "period_cards"),
     ("/api/admin/exchange-records", "exchange"),

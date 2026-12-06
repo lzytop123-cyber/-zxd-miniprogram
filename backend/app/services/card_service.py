@@ -6,10 +6,12 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     BillType,
+    CardPackage,
     CardSource,
     CardType,
     MeituanDealMapping,
     PeriodCard,
+    PricingRule,
     RewardType,
     Store,
 )
@@ -425,7 +427,13 @@ def _reservation_hours(start_time: datetime, end_time: datetime) -> Decimal:
 
 
 def hourly_allows_multi_booking(card: PeriodCard) -> bool:
-    """50 小时档支持多次预约、按实际时长扣减。"""
+    """小时卡是否支持多次预约按实际时长扣减。
+
+    优先读取卡面显式开关 allow_multi_use；历史卡/团购卡为 NULL 时按 50 小时阈值兜底。
+    """
+    explicit = getattr(card, "allow_multi_use", None)
+    if explicit is not None:
+        return bool(explicit)
     if card.total_hours is not None:
         return card.total_hours >= MULTI_USE_HOURLY_THRESHOLD
     remaining = card.remaining_hours or Decimal(0)
@@ -658,7 +666,38 @@ PURCHASABLE_BILL_TYPES = frozenset({
     BillType.night_monthly,
 })
 
+PURCHASABLE_CARD_TYPES = frozenset({
+    CardType.hourly,
+    CardType.daily,
+    CardType.weekly,
+    CardType.monthly,
+    CardType.quarterly,
+    CardType.session,
+    CardType.night_monthly,
+})
+
+CARD_TYPE_TO_REWARD: dict[CardType, RewardType] = {
+    CardType.hourly: RewardType.hours,
+    CardType.daily: RewardType.day_pass,
+    CardType.weekly: RewardType.week_pass,
+    CardType.monthly: RewardType.month_pass,
+    CardType.quarterly: RewardType.quarter_pass,
+    CardType.night_monthly: RewardType.night_monthly,
+    CardType.session: RewardType.session,
+}
+
+CARD_TYPE_TO_BILL: dict[CardType, BillType] = {
+    CardType.hourly: BillType.hourly,
+    CardType.daily: BillType.daily,
+    CardType.weekly: BillType.weekly,
+    CardType.monthly: BillType.monthly,
+    CardType.quarterly: BillType.quarterly,
+    CardType.session: BillType.session,
+    CardType.night_monthly: BillType.night_monthly,
+}
+
 BILL_TYPE_LABELS = {
+    BillType.hourly: "小时卡",
     BillType.daily: "天卡",
     BillType.weekly: "周卡",
     BillType.monthly: "月卡",
@@ -666,6 +705,184 @@ BILL_TYPE_LABELS = {
     BillType.session: "次卡",
     BillType.night_monthly: "夜读月卡",
 }
+
+CARD_TYPE_LABELS = {
+    CardType.hourly: "小时卡",
+    CardType.daily: "天卡",
+    CardType.weekly: "周卡",
+    CardType.monthly: "月卡",
+    CardType.quarterly: "季卡",
+    CardType.session: "次卡",
+    CardType.night_monthly: "夜读月卡",
+}
+
+DEFAULT_QUOTA_BY_CARD_TYPE: dict[CardType, int] = {
+    CardType.hourly: 4,
+    CardType.daily: 1,
+    CardType.weekly: 7,
+    CardType.monthly: 30,
+    CardType.quarterly: 90,
+    CardType.session: 10,
+    CardType.night_monthly: 30,
+}
+
+# 标准小程序套餐模板（供后台一键导入后按门店改价/上下架）
+CARD_PACKAGE_TEMPLATES: tuple[dict, ...] = (
+    {
+        "key": "hourly_4",
+        "name": "4小时畅学卡",
+        "card_type": CardType.hourly,
+        "price": Decimal("39.00"),
+        "quota_value": 4,
+        "valid_days": 90,
+        "allow_multi_use": 0,
+        "badge": "体验推荐",
+        "remark": "全区域通用，可约 ≤4 小时，一次性核销",
+        "sort_order": 10,
+    },
+    {
+        "key": "hourly_50",
+        "name": "50小时分次卡",
+        "card_type": CardType.hourly,
+        "price": Decimal("299.00"),
+        "quota_value": 50,
+        "valid_days": 180,
+        "allow_multi_use": 1,
+        "badge": "可分次",
+        "remark": "180 天内可多次预约，按实际学习时长扣减",
+        "sort_order": 20,
+    },
+    {
+        "key": "daily_1",
+        "name": "全日畅学日卡",
+        "card_type": CardType.daily,
+        "price": Decimal("58.00"),
+        "quota_value": 1,
+        "valid_days": 90,
+        "allow_multi_use": 0,
+        "badge": None,
+        "remark": "全天不限时，效期内预约一次即核销",
+        "sort_order": 30,
+    },
+    {
+        "key": "daily_3",
+        "name": "连续三天卡",
+        "card_type": CardType.daily,
+        "price": Decimal("128.00"),
+        "quota_value": 3,
+        "valid_days": 15,
+        "allow_multi_use": 0,
+        "badge": "短期冲刺",
+        "remark": "15 天效期内须一次预约连续 3 天",
+        "sort_order": 40,
+    },
+    {
+        "key": "session_10",
+        "name": "10次畅学卡",
+        "card_type": CardType.session,
+        "price": Decimal("388.00"),
+        "quota_value": 10,
+        "valid_days": 90,
+        "allow_multi_use": 0,
+        "badge": "灵活打卡",
+        "remark": "按自然日扣次，有效期内可多次预约",
+        "sort_order": 50,
+    },
+    {
+        "key": "session_30",
+        "name": "30次畅学卡",
+        "card_type": CardType.session,
+        "price": Decimal("998.00"),
+        "quota_value": 30,
+        "valid_days": 360,
+        "allow_multi_use": 0,
+        "badge": "全年通用",
+        "remark": "360 天效期，按自然日扣次",
+        "sort_order": 60,
+    },
+    {
+        "key": "weekly_7",
+        "name": "通坐周卡",
+        "card_type": CardType.weekly,
+        "price": Decimal("168.00"),
+        "quota_value": 7,
+        "valid_days": 90,
+        "allow_multi_use": 0,
+        "badge": None,
+        "remark": "90 天效期内须一次预约连续 7 天",
+        "sort_order": 70,
+    },
+    {
+        "key": "monthly_30",
+        "name": "通坐月卡",
+        "card_type": CardType.monthly,
+        "price": Decimal("498.00"),
+        "quota_value": 30,
+        "valid_days": 180,
+        "allow_multi_use": 0,
+        "badge": "备考热选",
+        "remark": "180 天效期内须一次预约连续 30 天",
+        "sort_order": 80,
+    },
+    {
+        "key": "night_monthly_30",
+        "name": "上班族夜读月卡",
+        "card_type": CardType.night_monthly,
+        "price": Decimal("298.00"),
+        "quota_value": 30,
+        "valid_days": 90,
+        "allow_multi_use": 0,
+        "badge": "下班充电",
+        "remark": OFFICE_NIGHT_USAGE_RULE,
+        "sort_order": 90,
+    },
+    {
+        "key": "quarterly_90",
+        "name": "通坐季卡",
+        "card_type": CardType.quarterly,
+        "price": Decimal("1298.00"),
+        "quota_value": 90,
+        "valid_days": 180,
+        "allow_multi_use": 0,
+        "badge": "长线备考",
+        "remark": "180 天效期内须一次预约连续 90 天",
+        "sort_order": 100,
+    },
+)
+
+
+def effective_package_valid_days(
+    card_type: CardType,
+    quota_value: int,
+    valid_days: int | None,
+) -> int | None:
+    if valid_days is not None and valid_days > 0:
+        return int(valid_days)
+    reward_type = CARD_TYPE_TO_REWARD.get(card_type)
+    if not reward_type:
+        return None
+    return validity_days_for_reward(reward_type, quota_value or 1)
+
+
+def validate_package_spec(
+    card_type: CardType,
+    quota_value: int,
+    valid_days: int | None,
+) -> None:
+    if card_type not in PURCHASABLE_CARD_TYPES:
+        raise ValueError("不支持的套餐卡类型")
+    if quota_value < 1:
+        raise ValueError("套餐额度须大于 0")
+    if valid_days is not None and valid_days < 1:
+        raise ValueError("卡面效期天数须大于 0")
+    is_consecutive = card_type in (
+        CardType.weekly,
+        CardType.monthly,
+        CardType.quarterly,
+        CardType.night_monthly,
+    ) or (card_type == CardType.daily and quota_value > 1)
+    if is_consecutive and valid_days is not None and valid_days < quota_value:
+        raise ValueError(f"卡面效期（{valid_days} 天）不能小于连续使用天数（{quota_value} 天）")
 
 
 def _reward_from_pricing_rule(rule) -> tuple[RewardType, int]:
@@ -683,6 +900,100 @@ def _reward_from_pricing_rule(rule) -> tuple[RewardType, int]:
     if bt == BillType.night_monthly:
         return RewardType.night_monthly, rule.valid_days or 30
     raise ValueError("该套餐不支持在线购买")
+
+
+def issue_period_card_from_package(
+    db: Session,
+    user_id: int,
+    store_id: int,
+    pkg: CardPackage,
+    receipt: str | None = None,
+) -> PeriodCard:
+    from types import SimpleNamespace
+
+    reward_type = CARD_TYPE_TO_REWARD.get(pkg.card_type)
+    if not reward_type:
+        raise ValueError("该套餐不支持在线购买")
+    quota = pkg.quota_value or DEFAULT_QUOTA_BY_CARD_TYPE.get(pkg.card_type, 1)
+    label = CARD_TYPE_LABELS.get(pkg.card_type, pkg.card_type.value)
+    deal_name = (pkg.name or label).strip() or label
+    mapping = SimpleNamespace(
+        deal_name=deal_name,
+        reward_type=reward_type,
+        reward_value=quota,
+        store_id=store_id,
+        night_start=pkg.night_start,
+        night_end=pkg.night_end,
+    )
+    card = issue_period_card(
+        db,
+        user_id,
+        mapping,
+        CardSource.purchase,
+        receipt=receipt,
+        store_id=store_id,
+    )
+    if pkg.card_type == CardType.hourly:
+        card.allow_multi_use = 1 if pkg.allow_multi_use else 0
+    if pkg.valid_days and pkg.valid_days > 0:
+        _set_card_validity(card, card.start_date or date.today(), pkg.valid_days)
+    db.flush()
+    return card
+
+
+def backfill_card_packages_from_pricing(db: Session) -> int:
+    """首次升级平滑迁移：当 card_packages 为空时，将存量可购 pricing_rules 转为初始套餐。"""
+    has_any = db.scalar(select(CardPackage.id).limit(1))
+    if has_any is not None:
+        return 0
+    rules = db.scalars(
+        select(PricingRule)
+        .where(PricingRule.bill_type.in_(list(PURCHASABLE_BILL_TYPES)))
+        .order_by(PricingRule.store_id, PricingRule.sort_order, PricingRule.id)
+    ).all()
+    if not rules:
+        return 0
+
+    bill_to_card = {
+        BillType.daily: CardType.daily,
+        BillType.weekly: CardType.weekly,
+        BillType.monthly: CardType.monthly,
+        BillType.quarterly: CardType.quarterly,
+        BillType.session: CardType.session,
+        BillType.night_monthly: CardType.night_monthly,
+    }
+    created = 0
+    for rule in rules:
+        card_type = bill_to_card.get(rule.bill_type)
+        if not card_type:
+            continue
+        quota = rule.valid_days or DEFAULT_QUOTA_BY_CARD_TYPE.get(card_type, 1)
+        default_label = CARD_TYPE_LABELS.get(card_type, card_type.value)
+        if card_type == CardType.session:
+            name = f"{quota}次卡"
+        elif card_type == CardType.daily and quota > 1:
+            name = f"{quota}天卡"
+        else:
+            name = default_label
+        db.add(
+            CardPackage(
+                store_id=rule.store_id,
+                name=name,
+                card_type=card_type,
+                price=rule.price,
+                quota_value=quota,
+                valid_days=effective_package_valid_days(card_type, quota, None),
+                allow_multi_use=0,
+                night_start=rule.night_start,
+                night_end=rule.night_end,
+                remark=rule.remark,
+                sort_order=rule.sort_order,
+                is_active=rule.is_active,
+            )
+        )
+        created += 1
+    db.flush()
+    return created
 
 
 def issue_period_card_from_pricing(
@@ -716,23 +1027,35 @@ def issue_period_card_from_pricing(
 
 
 def fulfill_card_purchase(db: Session, order, *, success_time: str | None = None) -> PeriodCard:
-    """支付成功后发卡（幂等）。"""
-    from app.models import CardPurchaseOrder, PricingRule
-
+    """支付成功后发卡（幂等）。优先按 package_id 发卡，兼容旧 pricing_rule_id 订单。"""
     if order.period_card_id:
         card = db.get(PeriodCard, order.period_card_id)
         if card:
             return card
-    rule = db.get(PricingRule, order.pricing_rule_id)
-    if not rule:
-        raise ValueError("定价规则不存在")
-    card = issue_period_card_from_pricing(
-        db,
-        order.user_id,
-        order.store_id,
-        rule,
-        receipt=order.order_no,
-    )
+
+    card: PeriodCard | None = None
+    if getattr(order, "package_id", None):
+        pkg = db.get(CardPackage, order.package_id)
+        if not pkg:
+            raise ValueError("套餐商品不存在")
+        card = issue_period_card_from_package(
+            db,
+            order.user_id,
+            order.store_id,
+            pkg,
+            receipt=order.order_no,
+        )
+    else:
+        rule = db.get(PricingRule, order.pricing_rule_id) if order.pricing_rule_id else None
+        if not rule:
+            raise ValueError("定价规则不存在")
+        card = issue_period_card_from_pricing(
+            db,
+            order.user_id,
+            order.store_id,
+            rule,
+            receipt=order.order_no,
+        )
     order.period_card_id = card.id
     order.pay_status = 1
     from app.services.receipts import payment_time

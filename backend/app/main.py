@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 from app.api.admin_role_guard import AdminRoleGuardMiddleware
-from app.api.routes import admin, admin_market, admin_seat_maps, admin_tools, admin_wrongbook, assistant, ble, card, exchange, home, market, notifications, payment, report, reservation, store, user, wrongbook
+from app.api.routes import admin, admin_market, admin_packages, admin_seat_maps, admin_tools, admin_wrongbook, assistant, ble, card, exchange, home, market, notifications, payment, report, reservation, store, user, wrongbook
 from app.core.config import settings
 from app.db.session import get_db
 from app.services.health import run_health_checks
@@ -93,6 +93,7 @@ app.include_router(home.router, prefix="/api")
 app.include_router(market.router, prefix="/api")
 app.include_router(wrongbook.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(admin_packages.router, prefix="/api")
 app.include_router(admin_seat_maps.router, prefix="/api")
 app.include_router(admin_market.router, prefix="/api")
 app.include_router(admin_tools.router, prefix="/api")
