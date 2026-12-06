@@ -1,31 +1,48 @@
 .packages-page {
   min-height: 100vh;
-  background: var(--color-bg-page);
-  padding-bottom: calc(32rpx + env(safe-area-inset-bottom));
+  background: #F7F8F4;
+  padding-bottom: calc(36rpx + env(safe-area-inset-bottom));
 }
 
+/* ============ 顶部门店与胶囊筛选 ============ */
 .page-header {
   position: sticky;
   top: 0;
   z-index: 10;
-  background: var(--color-bg-card);
-  box-shadow: var(--shadow-sm);
+  background: #FFFFFF;
+  border-bottom: 1rpx solid #EEF2EE;
 }
 
 .store-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24rpx;
-  padding: 24rpx 32rpx 8rpx;
+  gap: 20rpx;
+  padding: 20rpx 28rpx 12rpx;
+}
+
+.store-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.store-dot {
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 999rpx;
+  background: #52B788;
+  flex-shrink: 0;
 }
 
 .store-name {
   flex: 1;
   min-width: 0;
-  font-size: 30rpx;
+  font-size: 28rpx;
   font-weight: 700;
-  color: var(--color-text);
+  color: #1C2B20;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -33,9 +50,12 @@
 
 .store-switch {
   flex-shrink: 0;
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  background: #F2F6F3;
   font-size: 24rpx;
-  color: var(--color-primary);
   font-weight: 600;
+  color: #2D6A4F;
 }
 
 .tab-scroll {
@@ -45,222 +65,295 @@
 
 .tab-row {
   display: inline-flex;
-  padding: 8rpx 24rpx 20rpx;
-  gap: 32rpx;
+  align-items: center;
+  padding: 8rpx 28rpx 22rpx;
+  gap: 16rpx;
 }
 
-.tab-item {
-  position: relative;
-  padding: 8rpx 4rpx 16rpx;
-  font-size: 28rpx;
-  color: var(--color-text-secondary);
-}
-
-.tab-item.active {
-  color: var(--color-text-brand);
-  font-weight: 700;
-}
-
-.tab-item.active::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: 0;
-  transform: translateX(-50%);
-  width: 40rpx;
-  height: 6rpx;
+.tab-pill {
+  padding: 12rpx 26rpx;
   border-radius: 999rpx;
-  background: var(--color-primary);
+  background: #F4F7F4;
+  color: #55665B;
+  font-size: 24rpx;
+  font-weight: 500;
+  line-height: 1.25;
+  transition: all 0.16s ease;
 }
 
-/* ============ 购买区域 ============ */
+.tab-pill.active {
+  background: #2D6A4F;
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+/* ============ 主体内容区 ============ */
 .buy-body {
-  padding: 8rpx 24rpx 24rpx;
+  padding: 24rpx 24rpx 28rpx;
 }
 
 .loading {
   padding: 80rpx;
   text-align: center;
-  color: var(--color-text-secondary);
+  color: #6F7D73;
+  font-size: 26rpx;
 }
 
+/* ============ 套餐卡片（纯净白卡 + 可选深绿主推旗舰卡） ============ */
 .pkg-list {
-  padding-top: 8rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
 }
 
-.pkg-ticket {
-  position: relative;
-  overflow: hidden;
-  margin-bottom: 24rpx;
-  padding: 32rpx;
-  border-radius: 28rpx;
-  background: linear-gradient(135deg, #2D6A4F 0%, #40916C 55%, #52B788 100%);
-  color: var(--color-bg-card);
-  box-shadow: var(--shadow-brand);
+.pkg-card {
+  padding: 28rpx 28rpx 24rpx;
+  border-radius: 32rpx;
+  background: #FFFFFF;
+  border: 1rpx solid #EBEFEB;
+  box-shadow: 0 6rpx 24rpx rgba(28, 43, 32, 0.045);
+  transition: transform 0.14s ease;
 }
 
-.pkg-deco {
-  position: absolute;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  width: 160rpx;
-  background: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 10rpx,
-    rgba(255, 255, 255, 0.05) 10rpx,
-    rgba(255, 255, 255, 0.05) 20rpx
-  );
-  pointer-events: none;
+.pkg-card:active {
+  transform: scale(0.99);
 }
 
-.pkg-head {
+.pkg-card--featured {
+  padding: 32rpx 28rpx 26rpx;
+  border: none;
+  background: radial-gradient(125% 110% at 100% 0%, rgba(82, 183, 136, 0.28) 0%, rgba(45, 106, 79, 0) 56%),
+    linear-gradient(148deg, #1D4B36 0%, #2B654B 64%, #337457 100%);
+  color: #FFFFFF;
+  box-shadow: 0 14rpx 34rpx rgba(28, 72, 52, 0.22);
+}
+
+.pkg-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 20rpx;
-  padding-right: 24rpx;
 }
 
-.pkg-title-wrap {
+.pkg-info {
   flex: 1;
   min-width: 0;
+}
+
+.pkg-title-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12rpx;
+  gap: 10rpx;
 }
 
 .pkg-name {
-  font-size: 36rpx;
-  font-weight: 800;
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #1C2B20;
   line-height: 1.3;
+}
+
+.pkg-card--featured .pkg-name {
+  font-size: 34rpx;
+  color: #FFFFFF;
 }
 
 .pkg-badge {
   display: inline-block;
   padding: 4rpx 14rpx;
-  border-radius: 999rpx;
-  background: rgba(255, 214, 102, 0.25);
-  border: 1rpx solid rgba(255, 229, 143, 0.55);
-  color: #FFF7D6;
+  border-radius: 10rpx;
   font-size: 20rpx;
   font-weight: 600;
+  line-height: 1.35;
+}
+
+.pkg-badge--green {
+  background: #ECF7F0;
+  color: #2D6A4F;
+}
+
+.pkg-badge--amber {
+  background: #FFF6E5;
+  color: #A66308;
+}
+
+.pkg-badge--night {
+  background: #EDF3F0;
+  color: #2D4F3E;
+}
+
+.pkg-badge--featured {
+  border-radius: 999rpx;
+  background: rgba(255, 214, 102, 0.22);
+  border: 1rpx solid rgba(255, 224, 130, 0.36);
+  color: #FFE89E;
+}
+
+.pkg-meta {
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  font-weight: 500;
+  color: #55685C;
   line-height: 1.4;
 }
 
-.pkg-price-wrap {
+.pkg-card--featured .pkg-meta {
+  color: rgba(235, 249, 240, 0.92);
+}
+
+.pkg-price-col {
   flex-shrink: 0;
   text-align: right;
 }
 
 .pkg-price {
-  font-size: 28rpx;
-  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  color: #1C2B20;
+  font-variant-numeric: tabular-nums;
 }
 
-.pkg-orig-price {
-  margin-top: 2rpx;
-  font-size: 22rpx;
-  opacity: 0.72;
-  text-decoration: line-through;
+.pkg-card--featured .pkg-price {
+  color: #FFFFFF;
+}
+
+.pkg-currency {
+  font-size: 24rpx;
+  font-weight: 700;
+  margin-right: 2rpx;
 }
 
 .pkg-price-num {
-  font-size: 40rpx;
+  font-size: 44rpx;
   font-weight: 800;
+  line-height: 1.05;
 }
 
-.pkg-tags {
-  margin-top: 16rpx;
+.pkg-card--featured .pkg-price-num {
+  font-size: 48rpx;
 }
 
-.pkg-tag {
-  display: inline-block;
-  padding: 6rpx 18rpx;
-  border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.18);
+.pkg-price-sub {
+  margin-top: 8rpx;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10rpx;
+  font-variant-numeric: tabular-nums;
+}
+
+.pkg-orig-price {
   font-size: 22rpx;
+  color: #A3AEA7;
+  text-decoration: line-through;
 }
 
-.pkg-rule {
-  margin-top: 16rpx;
-  font-size: 24rpx;
-  line-height: 1.55;
-  opacity: 0.9;
-  padding-right: 60rpx;
+.pkg-card--featured .pkg-orig-price {
+  color: rgba(255, 255, 255, 0.62);
 }
 
-.pkg-foot {
+.pkg-unit-price {
+  font-size: 22rpx;
+  font-weight: 500;
+  color: #2D6A4F;
+}
+
+.pkg-card--featured .pkg-unit-price {
+  padding: 2rpx 10rpx;
+  border-radius: 8rpx;
+  background: rgba(255, 255, 255, 0.16);
+  color: #EAF9F0;
+}
+
+.pkg-bottom {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20rpx;
-  margin-top: 28rpx;
-  padding-top: 24rpx;
-  border-top: 1rpx solid rgba(255, 255, 255, 0.18);
+  margin-top: 22rpx;
+  padding-top: 20rpx;
+  border-top: 1rpx solid #F1F4F1;
 }
 
-/* 查看详情：文字链接（次要） */
-.pkg-detail {
-  padding: 6rpx 4rpx;
-  font-size: 24rpx;
-  color: rgba(255, 255, 255, 0.88);
+.pkg-card--featured .pkg-bottom {
+  margin-top: 26rpx;
+  padding-top: 22rpx;
+  border-top: 1rpx dashed rgba(255, 255, 255, 0.24);
 }
 
-.pkg-detail:active {
-  opacity: 0.65;
+.pkg-rule {
+  flex: 1;
+  min-width: 0;
+  font-size: 23rpx;
+  color: #7A887E;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* 立即购买：主 CTA（白/绿实心胶囊） */
-.pkg-buy {
-  padding: 16rpx 36rpx;
+.pkg-card--featured .pkg-rule {
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.pkg-buy-btn {
+  flex-shrink: 0;
+  padding: 12rpx 30rpx;
   border-radius: 999rpx;
-  background: var(--color-bg-card);
-  color: var(--color-text-brand);
-  font-size: 26rpx;
-  font-weight: 700;
+  background: #EAF5EE;
+  color: #2D6A4F;
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 1.3;
   transition: transform 0.12s ease;
 }
 
-.pkg-buy:active {
-  transform: scale(0.96);
+.pkg-buy-btn:active {
+  transform: scale(0.95);
 }
 
+.pkg-buy-btn--featured {
+  padding: 14rpx 34rpx;
+  background: #FFFFFF;
+  color: #1D4B36;
+  font-weight: 700;
+}
+
+/* ============ 空态与错误态 ============ */
 .buy-empty {
   margin-top: 16rpx;
-  padding: 64rpx 32rpx;
+  padding: 72rpx 32rpx;
   text-align: center;
-  background: var(--color-bg-card);
+  background: #FFFFFF;
   border-radius: 32rpx;
-  color: var(--color-text-secondary);
-  font-size: 28rpx;
-  box-shadow: var(--shadow-card);
+  border: 1rpx solid #EBEFEB;
+  color: #6F7D73;
+  font-size: 26rpx;
 }
 
-.buy-empty .empty-icon {
-  font-size: 64rpx;
+.buy-empty .empty-glyph {
   margin-bottom: 16rpx;
 }
 
 .buy-error {
   margin-top: 16rpx;
   padding: 56rpx 32rpx;
-  border-radius: 16rpx;
-  background: var(--color-bg-card);
+  border-radius: 28rpx;
+  background: #FFFFFF;
+  border: 1rpx solid #EBEFEB;
   text-align: center;
 }
 
 .buy-error-title {
-  color: var(--color-text);
+  color: #1C2B20;
   font-size: 30rpx;
   font-weight: 700;
 }
 
 .buy-error-hint {
   margin-top: 12rpx;
-  color: var(--color-text-secondary);
+  color: #6F7D73;
   font-size: 24rpx;
   line-height: 1.5;
 }
@@ -270,11 +363,11 @@
   min-height: 80rpx;
   line-height: 80rpx;
   margin: 28rpx auto 0;
-  border-radius: 16rpx;
-  background: var(--color-primary-active);
-  color: var(--color-bg-card);
+  border-radius: 999rpx;
+  background: #2D6A4F;
+  color: #FFFFFF;
   font-size: 26rpx;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* ============ 详情弹层 ============ */
@@ -282,81 +375,167 @@
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(18, 28, 22, 0.48);
   display: flex;
   align-items: flex-end;
 }
 
 .detail-sheet {
   width: 100%;
-  max-height: 75vh;
-  padding: 16rpx 32rpx calc(32rpx + env(safe-area-inset-bottom));
-  background: var(--color-bg-card);
-  border-radius: 32rpx 32rpx 0 0;
+  max-height: 78vh;
+  padding: 16rpx 32rpx calc(36rpx + env(safe-area-inset-bottom));
+  background: #FFFFFF;
+  border-radius: 36rpx 36rpx 0 0;
   box-sizing: border-box;
 }
 
 .detail-handle {
-  width: 64rpx;
+  width: 72rpx;
   height: 8rpx;
-  margin: 8rpx auto 24rpx;
+  margin: 6rpx auto 24rpx;
   border-radius: 999rpx;
-  background: #E0E0E0;
+  background: #DFE5E1;
+}
+
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20rpx;
+}
+
+.detail-head-left {
+  flex: 1;
+  min-width: 0;
 }
 
 .detail-title {
-  font-size: 36rpx;
-  font-weight: 800;
-  color: var(--color-text);
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #1C2B20;
   line-height: 1.35;
 }
 
-.detail-subtitle {
-  margin-top: 8rpx;
-  font-size: 32rpx;
+.detail-store {
+  margin-top: 6rpx;
+  font-size: 24rpx;
+  color: #6F7D73;
+}
+
+.detail-head-right {
+  flex-shrink: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-price {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  color: #2D6A4F;
+}
+
+.detail-currency {
+  font-size: 24rpx;
   font-weight: 700;
-  color: var(--color-primary);
+  margin-right: 2rpx;
+}
+
+.detail-price-num {
+  font-size: 44rpx;
+  font-weight: 800;
+  line-height: 1.05;
+}
+
+.detail-unit {
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: #6F7D73;
+}
+
+.detail-summary-grid {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 28rpx;
+}
+
+.detail-summary-item {
+  flex: 1;
+  padding: 20rpx 12rpx;
+  border-radius: 20rpx;
+  background: #F5F8F5;
+  text-align: center;
+}
+
+.detail-summary-label {
+  font-size: 22rpx;
+  color: #6F7D73;
+}
+
+.detail-summary-val {
+  margin-top: 8rpx;
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #1C2B20;
+}
+
+.detail-summary-val--brand {
+  color: #2D6A4F;
 }
 
 .detail-lines {
   margin-top: 28rpx;
-  max-height: 40vh;
+  max-height: 36vh;
   overflow-y: auto;
 }
 
 .detail-line {
   display: flex;
+  align-items: flex-start;
   gap: 12rpx;
-  margin-bottom: 16rpx;
-  font-size: 28rpx;
-  color: #4A5A50;
+  margin-bottom: 14rpx;
+  font-size: 25rpx;
+  color: #45574C;
   line-height: 1.55;
 }
 
 .detail-dot {
-  color: var(--color-primary);
+  color: #52B788;
   font-weight: 700;
+  flex-shrink: 0;
+}
+
+.detail-line-text {
+  flex: 1;
 }
 
 .detail-actions {
   margin-top: 32rpx;
   display: flex;
-  flex-direction: column;
-  gap: 16rpx;
+  gap: 18rpx;
 }
 
 .detail-btn {
+  flex: 1;
   text-align: center;
-  padding: 24rpx;
+  padding: 24rpx 20rpx;
   border-radius: 999rpx;
-  font-size: 30rpx;
+  font-size: 28rpx;
   font-weight: 600;
-  background: var(--green-100);
-  color: var(--color-text-brand);
+  transition: transform 0.12s ease;
 }
 
-.detail-btn.primary {
-  background: var(--color-primary);
-  color: var(--color-bg-card);
-  box-shadow: var(--shadow-brand);
+.detail-btn:active {
+  transform: scale(0.98);
+}
+
+.detail-btn--secondary {
+  background: #EDF5F0;
+  color: #2D6A4F;
+}
+
+.detail-btn--primary {
+  background: #2D6A4F;
+  color: #FFFFFF;
+  box-shadow: 0 10rpx 24rpx rgba(45, 106, 79, 0.24);
 }

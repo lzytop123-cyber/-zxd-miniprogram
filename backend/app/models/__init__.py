@@ -351,6 +351,7 @@ class CardPackage(Base):
     night_end: Mapped[time | None] = mapped_column(Time)
     badge: Mapped[str | None] = mapped_column(String(40))
     remark: Mapped[str | None] = mapped_column(String(200))
+    is_featured: Mapped[int] = mapped_column(Integer, default=0)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     is_active: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)

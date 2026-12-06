@@ -1,7 +1,10 @@
 <view class="packages-page tabbar-clear">
   <view class="page-header">
     <view class="store-row">
-      <view class="store-name">{{storeName || '请选择门店'}}</view>
+      <view class="store-left">
+        <view class="store-dot"></view>
+        <view class="store-name">{{storeName || '请选择门店'}}</view>
+      </view>
       <picker mode="selector" range="{{stores}}" range-key="name" bindchange="onStoreChange">
         <view class="store-switch">切换门店 ›</view>
       </picker>
@@ -9,7 +12,7 @@
     <scroll-view class="tab-scroll" scroll-x enhanced show-scrollbar="{{false}}">
       <view class="tab-row">
         <view
-          class="tab-item {{activeCategory === item.key ? 'active' : ''}}"
+          class="tab-pill {{activeCategory === item.key ? 'active' : ''}}"
           wx:for="{{categoryTabs}}"
           wx:key="key"
           data-key="{{item.key}}"
@@ -29,32 +32,52 @@
     </view>
 
     <view class="pkg-list" wx:elif="{{displayPackages.length}}">
-      <view class="pkg-ticket" wx:for="{{displayPackages}}" wx:key="id">
-        <view class="pkg-deco"></view>
-        <view class="pkg-head">
-          <view class="pkg-title-wrap">
-            <view class="pkg-name">{{item.label}}</view>
-            <view class="pkg-badge" wx:if="{{item.badgeText}}">{{item.badgeText}}</view>
+      <view
+        class="pkg-card {{item.isFeatured ? 'pkg-card--featured' : ''}}"
+        wx:for="{{displayPackages}}"
+        wx:key="id"
+        data-index="{{index}}"
+        bindtap="showPackageDetail"
+      >
+        <view class="pkg-top">
+          <view class="pkg-info">
+            <view class="pkg-title-row">
+              <view class="pkg-name">{{item.label}}</view>
+              <view
+                class="pkg-badge {{item.isFeatured ? 'pkg-badge--featured' : ('pkg-badge--' + item.badgeTone)}}"
+                wx:if="{{item.badgeText}}"
+              >{{item.badgeText}}</view>
+            </view>
+            <view class="pkg-meta" wx:if="{{item.tagText}}">{{item.tagText}}</view>
           </view>
-          <view class="pkg-price-wrap">
-            <view class="pkg-price">¥<text class="pkg-price-num">{{item.priceText}}</text></view>
-            <view class="pkg-orig-price" wx:if="{{item.originalPriceText}}">¥{{item.originalPriceText}}</view>
+
+          <view class="pkg-price-col">
+            <view class="pkg-price">
+              <text class="pkg-currency">¥</text>
+              <text class="pkg-price-num">{{item.priceText}}</text>
+            </view>
+            <view class="pkg-price-sub" wx:if="{{item.originalPriceText || item.unitPriceText}}">
+              <text class="pkg-orig-price" wx:if="{{item.originalPriceText}}">¥{{item.originalPriceText}}</text>
+              <text class="pkg-unit-price" wx:if="{{item.unitPriceText}}">{{item.unitPriceText}}</text>
+            </view>
           </view>
         </view>
-        <view class="pkg-tags" wx:if="{{item.tagText}}">
-          <view class="pkg-tag">{{item.tagText}}</view>
-        </view>
-        <view class="pkg-rule">{{item.ruleText}}</view>
-        <view class="pkg-foot">
-          <view class="pkg-detail" data-index="{{index}}" bindtap="showPackageDetail">查看详情 ›</view>
-          <view class="pkg-buy" data-id="{{item.id}}" data-type="{{item.bill_type}}" bindtap="buy">立即购买</view>
+
+        <view class="pkg-bottom">
+          <view class="pkg-rule">{{item.ruleText}}</view>
+          <view
+            class="pkg-buy-btn {{item.isFeatured ? 'pkg-buy-btn--featured' : ''}}"
+            data-id="{{item.id}}"
+            data-type="{{item.bill_type}}"
+            catchtap="buy"
+          >{{item.isFeatured ? '立即购买' : '购买'}}</view>
         </view>
       </view>
     </view>
 
     <view class="buy-empty" wx:else>
       <view class="mi-glyph glyph-xl icon-empty-ticket empty-glyph"></view>
-      <view>该门店暂无可购套餐</view>
+      <view>该分类暂无可购套餐</view>
     </view>
   </view>
 
@@ -62,22 +85,56 @@
   <view class="detail-mask" wx:if="{{detailVisible}}" bindtap="closeDetail">
     <view class="detail-sheet" catchtap="noop">
       <view class="detail-handle"></view>
-      <view class="detail-title">{{detail.title}}</view>
-      <view class="detail-subtitle" wx:if="{{detail.subtitle}}">{{detail.subtitle}}</view>
-      <view class="detail-lines">
-        <view class="detail-line" wx:for="{{detail.lines}}" wx:key="*this">
-          <text class="detail-dot">·</text>
-          <text>{{item}}</text>
+      <view class="detail-head">
+        <view class="detail-head-left">
+          <view class="detail-title">{{detail.title}}</view>
+          <view class="detail-store" wx:if="{{storeName}}">{{storeName}}</view>
+        </view>
+        <view class="detail-head-right">
+          <view class="detail-price">
+            <text class="detail-currency">¥</text>
+            <text class="detail-price-num">{{detail.priceText}}</text>
+          </view>
+          <view class="detail-unit" wx:if="{{detail.unitPriceText}}">{{detail.unitPriceText}}</view>
         </view>
       </view>
-      <view class="detail-actions">
-        <view class="detail-btn primary" wx:if="{{detail.mode === 'buy'}}" data-pay="wechat" bindtap="buyFromDetail">
-          微信支付 ¥{{detail.priceText}}
+
+      <!-- 3 格权益摘要 -->
+      <view class="detail-summary-grid" wx:if="{{detail.quotaSummary}}">
+        <view class="detail-summary-item">
+          <view class="detail-summary-label">包含额度</view>
+          <view class="detail-summary-val">{{detail.quotaSummary}}</view>
         </view>
-        <view class="detail-btn" wx:if="{{detail.mode === 'buy' && canUseBalance}}" data-pay="balance" bindtap="buyFromDetail">
-          余额支付
+        <view class="detail-summary-item">
+          <view class="detail-summary-label">卡面效期</view>
+          <view class="detail-summary-val">{{detail.validSummary}}</view>
         </view>
-        <view class="detail-btn" bindtap="closeDetail">再看看</view>
+        <view class="detail-summary-item">
+          <view class="detail-summary-label">核销方式</view>
+          <view class="detail-summary-val detail-summary-val--brand">{{detail.modeSummary}}</view>
+        </view>
+      </view>
+
+      <view class="detail-lines">
+        <view class="detail-line" wx:for="{{detail.lines}}" wx:key="*this">
+          <text class="detail-dot">•</text>
+          <text class="detail-line-text">{{item}}</text>
+        </view>
+      </view>
+
+      <view class="detail-actions {{canUseBalance ? 'detail-actions--split' : ''}}">
+        <view
+          class="detail-btn detail-btn--secondary"
+          wx:if="{{detail.mode === 'buy' && canUseBalance}}"
+          data-pay="balance"
+          bindtap="buyFromDetail"
+        >余额支付</view>
+        <view
+          class="detail-btn detail-btn--primary"
+          wx:if="{{detail.mode === 'buy'}}"
+          data-pay="wechat"
+          bindtap="buyFromDetail"
+        >微信支付 ¥{{detail.priceText}}</view>
       </view>
     </view>
   </view>

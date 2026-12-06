@@ -76,6 +76,7 @@ def _package_item(pkg: CardPackage) -> dict:
         "night_end": _time_hm(pkg.night_end),
         "badge": pkg.badge,
         "remark": pkg.remark,
+        "is_featured": bool(getattr(pkg, "is_featured", 0)),
         "sort_order": pkg.sort_order,
     }
 
@@ -108,7 +109,7 @@ def list_card_packages(
             CardPackage.is_active == 1,
             CardPackage.card_type.in_(list(PURCHASABLE_CARD_TYPES)),
         )
-        .order_by(CardPackage.sort_order, CardPackage.id)
+        .order_by(CardPackage.is_featured.desc(), CardPackage.sort_order, CardPackage.id)
     ).all()
     return ResponseModel(
         data={

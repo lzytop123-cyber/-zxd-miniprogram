@@ -579,6 +579,15 @@ function formatPriceText(val) {
   return num % 1 === 0 ? String(num) : num.toFixed(2)
 }
 
+function formatUnitPrice(val) {
+  const num = Number(val)
+  if (!Number.isFinite(num) || num <= 0) return ''
+  const rounded = Math.round(num * 100) / 100
+  if (rounded % 1 === 0) return String(rounded)
+  if ((rounded * 10) % 1 === 0) return rounded.toFixed(1)
+  return rounded.toFixed(2)
+}
+
 function packageFaceValidityDays(item) {
   if (item.package_id != null && item.valid_days != null && Number(item.valid_days) > 0) {
     return Number(item.valid_days)
@@ -606,8 +615,12 @@ function enrichPackage(item) {
   const faceDays = packageFaceValidityDays(item)
   const quota = Number(item.quota_value || item.hours || item.session_count || item.pass_days || 0)
   const multiUse = cardType === 'hourly' ? hourlyAllowsMultiUse(item) : false
+  const priceNum = Number(item.price)
   let tag = hint.tag
   let defaultRule = hint.rule || '购买后进「我的期限卡」'
+  let unitPriceText = ''
+  let quotaSummary = ''
+  let modeSummary = ''
 
   if (cardType === 'hourly') {
     const h = Number(item.hours || quota || 4)
@@ -618,19 +631,35 @@ function enrichPackage(item) {
     defaultRule = multiUse
       ? '按实际预约时长扣减，有效期内可多次使用'
       : `可约 ≤${h} 小时，预约完成一次性核销`
+    const unit = formatUnitPrice(priceNum / h)
+    if (unit) unitPriceText = `约 ¥${unit}/小时`
+    quotaSummary = `${h}小时`
+    modeSummary = multiUse ? '可分次扣减' : '一次性核销'
   } else if (cardType === 'session') {
     const count = Number(item.session_count || quota || item.valid_days || 10)
     tag = faceDays ? `含${count}次 · ${faceDays}天效期` : `含 ${count} 次`
+    const unit = formatUnitPrice(priceNum / count)
+    if (unit) unitPriceText = `约 ¥${unit}/次`
+    quotaSummary = `${count}次`
+    modeSummary = '按日扣次'
   } else if (cardType === 'daily') {
     const days = Number(item.pass_days || quota || 1)
     if (days > 1) {
       tag = faceDays ? `连续${days}天 · ${faceDays}天效期` : `连续 ${days} 天`
       defaultRule = `效期内须一次预约连续 ${days} 天（不可拆分）`
+      const unit = formatUnitPrice(priceNum / days)
+      if (unit) unitPriceText = `约 ¥${unit}/天`
+      quotaSummary = `连续${days}天`
+      modeSummary = '连续约满'
     } else {
       tag = faceDays ? `单日全天 · ${faceDays}天效期` : hint.tag
+      unitPriceText = '单日全天'
+      quotaSummary = '1天全天'
+      modeSummary = '单次核销'
     }
   } else if (['weekly', 'monthly', 'quarterly', 'night_monthly'].includes(cardType)) {
-    const span = Number(item.pass_days || quota || 0)
+    const fallbackSpan = cardType === 'weekly' ? 7 : cardType === 'quarterly' ? 90 : 30
+    const span = Number(item.pass_days || quota || fallbackSpan)
     const parts = []
     if (span > 0) parts.push(`连续${span}天`)
     if (faceDays) parts.push(`${faceDays}天效期`)
@@ -639,16 +668,24 @@ function enrichPackage(item) {
       defaultRule = cardType === 'night_monthly'
         ? `效期内须连续 ${span} 天 · ${OFFICE_NIGHT_USAGE_RULE}`
         : `效期内须一次预约连续 ${span} 天`
+      const unit = formatUnitPrice(priceNum / span)
+      if (unit) unitPriceText = `约 ¥${unit}/天`
+      quotaSummary = `连续${span}天`
     }
+    modeSummary = cardType === 'night_monthly' ? '夜读+周末' : '连续约满'
   } else if (faceDays) {
     tag = `${faceDays}天效期`
   }
 
   const priceText = formatPriceText(item.price)
   const origNum = item.original_price != null ? Number(item.original_price) : null
-  const originalPriceText = origNum != null && origNum > Number(item.price) ? formatPriceText(origNum) : ''
+  const originalPriceText = origNum != null && origNum > priceNum ? formatPriceText(origNum) : ''
   const ruleText = item.remark || defaultRule
   const pkgId = item.id || item.package_id || item.pricing_rule_id
+  const badgeText = item.badge || ''
+  let badgeTone = 'green'
+  if (cardType === 'night_monthly') badgeTone = 'night'
+  else if (cardType === 'session' || /体验|推荐|冲刺|打卡|特惠/.test(badgeText)) badgeTone = 'amber'
 
   return {
     ...item,
@@ -657,11 +694,17 @@ function enrichPackage(item) {
     card_type: cardType,
     bill_type: item.bill_type || cardType,
     label: item.name || item.label || TYPE_LABELS[cardType] || '套餐卡',
-    badgeText: item.badge || '',
+    badgeText,
+    badgeTone,
+    isFeatured: Boolean(item.is_featured),
     tagText: tag || '',
     ruleText,
     priceText,
     originalPriceText,
+    unitPriceText,
+    quotaSummary: quotaSummary || TYPE_LABELS[cardType] || '套餐权益',
+    validSummary: faceDays ? `${faceDays}天` : '见卡面',
+    modeSummary: modeSummary || '效期内可用',
     hourlyMultiUse: multiUse,
   }
 }
@@ -714,6 +757,10 @@ function buildPackageDetail(pkg) {
     title: pkg.label || pkg.name,
     subtitle: `¥${pkg.priceText}`,
     originalPriceText: pkg.originalPriceText || '',
+    unitPriceText: pkg.unitPriceText || '',
+    quotaSummary: pkg.quotaSummary || '',
+    validSummary: pkg.validSummary || (faceDays ? `${faceDays}天` : '见卡面'),
+    modeSummary: pkg.modeSummary || '',
     lines,
     card_type: cardType,
     bill_type: pkg.bill_type || cardType,

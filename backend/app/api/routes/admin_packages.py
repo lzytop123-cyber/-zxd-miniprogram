@@ -61,6 +61,7 @@ def _package_to_admin_dict(pkg: CardPackage) -> dict:
         "night_end": _time_to_str(pkg.night_end),
         "badge": pkg.badge,
         "remark": pkg.remark,
+        "is_featured": bool(getattr(pkg, "is_featured", 0)),
         "sort_order": pkg.sort_order,
         "is_active": pkg.is_active,
         "created_at": pkg.created_at.isoformat() if pkg.created_at else None,
@@ -80,6 +81,7 @@ class AdminCardPackageCreateRequest(BaseModel):
     night_end: str | None = None
     badge: str | None = Field(None, max_length=40)
     remark: str | None = Field(None, max_length=200)
+    is_featured: bool = False
     sort_order: int = 0
     is_active: int = 1
 
@@ -96,6 +98,7 @@ class AdminCardPackageUpdateRequest(BaseModel):
     night_end: str | None = None
     badge: str | None = Field(None, max_length=40)
     remark: str | None = Field(None, max_length=200)
+    is_featured: bool | None = None
     sort_order: int | None = None
     is_active: int | None = None
 
@@ -128,6 +131,7 @@ def list_card_package_templates(
             "allow_multi_use": bool(tpl["allow_multi_use"]),
             "badge": tpl["badge"],
             "remark": tpl["remark"],
+            "is_featured": bool(tpl.get("is_featured", 0)),
             "sort_order": tpl["sort_order"],
         })
     return ResponseModel(data=items)
@@ -146,7 +150,7 @@ def list_store_card_packages(
     pkgs = db.scalars(
         select(CardPackage)
         .where(CardPackage.store_id == store_id)
-        .order_by(CardPackage.sort_order, CardPackage.id)
+        .order_by(CardPackage.is_featured.desc(), CardPackage.sort_order, CardPackage.id)
     ).all()
     return ResponseModel(data=[_package_to_admin_dict(p) for p in pkgs])
 
@@ -174,6 +178,13 @@ def create_store_card_package(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
+    if body.is_featured:
+        db.execute(
+            update(CardPackage)
+            .where(CardPackage.store_id == store_id, CardPackage.is_featured == 1)
+            .values(is_featured=0)
+        )
+
     pkg = CardPackage(
         store_id=store_id,
         name=name,
@@ -187,6 +198,7 @@ def create_store_card_package(
         night_end=night_end if body.card_type == CardType.night_monthly else None,
         badge=(body.badge or "").strip() or None,
         remark=(body.remark or "").strip() or None,
+        is_featured=1 if body.is_featured else 0,
         sort_order=body.sort_order,
         is_active=1 if body.is_active else 0,
     )
@@ -243,6 +255,19 @@ def update_card_package(
         )
     if "allow_multi_use" in data and data["allow_multi_use"] is not None:
         data["allow_multi_use"] = 1 if data["allow_multi_use"] else 0
+    if "is_featured" in data and data["is_featured"] is not None:
+        feat = 1 if data["is_featured"] else 0
+        if feat == 1:
+            db.execute(
+                update(CardPackage)
+                .where(
+                    CardPackage.store_id == pkg.store_id,
+                    CardPackage.id != pkg.id,
+                    CardPackage.is_featured == 1,
+                )
+                .values(is_featured=0)
+            )
+        data["is_featured"] = feat
     if "is_active" in data and data["is_active"] is not None:
         data["is_active"] = 1 if data["is_active"] else 0
     if "badge" in data:
@@ -332,7 +357,10 @@ def import_card_package_templates(
     skipped = 0
     active_flag = 1 if body.is_active else 0
 
+    has_featured = any(getattr(r, "is_featured", 0) == 1 for r in existing_rows)
+
     for tpl in templates:
+        tpl_feat = 1 if tpl.get("is_featured") and not has_featured else 0
         existing = existing_by_name.get(tpl["name"])
         if existing:
             if body.overwrite:
@@ -349,6 +377,8 @@ def import_card_package_templates(
             else:
                 skipped += 1
             continue
+        if tpl_feat:
+            has_featured = True
         db.add(
             CardPackage(
                 store_id=store_id,
@@ -360,6 +390,7 @@ def import_card_package_templates(
                 allow_multi_use=tpl["allow_multi_use"],
                 badge=tpl["badge"],
                 remark=tpl["remark"],
+                is_featured=tpl_feat,
                 sort_order=tpl["sort_order"],
                 is_active=active_flag,
             )
@@ -423,6 +454,7 @@ def copy_card_packages_to_store(
                 existing.night_end = pkg.night_end
                 existing.badge = pkg.badge
                 existing.remark = pkg.remark
+                existing.is_featured = pkg.is_featured
                 existing.sort_order = pkg.sort_order
                 existing.is_active = pkg.is_active
                 updated += 1
@@ -441,6 +473,7 @@ def copy_card_packages_to_store(
                 night_end=pkg.night_end,
                 badge=pkg.badge,
                 remark=pkg.remark,
+                is_featured=pkg.is_featured,
                 sort_order=pkg.sort_order,
                 is_active=pkg.is_active,
             )

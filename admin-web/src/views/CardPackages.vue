@@ -28,10 +28,11 @@
     />
 
     <el-table :data="filteredList" v-loading="loading" stripe>
-      <el-table-column label="套餐名称" min-width="180">
+      <el-table-column label="套餐名称" min-width="190">
         <template #default="{ row }">
           <div class="pkg-name-cell">
             <span class="pkg-name-text">{{ row.name }}</span>
+            <el-tag v-if="row.is_featured" size="small" type="success" effect="dark">主推</el-tag>
             <el-tag v-if="row.badge" size="small" type="warning" effect="plain">{{ row.badge }}</el-tag>
           </div>
           <div v-if="row.remark" class="sub-line">{{ row.remark }}</div>
@@ -76,6 +77,16 @@
       </el-table-column>
 
       <el-table-column prop="sort_order" label="排序" width="72" />
+
+      <el-table-column label="主推卡" width="84">
+        <template #default="{ row }">
+          <el-switch
+            :model-value="!!row.is_featured"
+            :loading="featuringId === row.id"
+            @change="(val: any) => toggleFeatured(row, !!val)"
+          />
+        </template>
+      </el-table-column>
 
       <el-table-column label="上架状态" width="96">
         <template #default="{ row }">
@@ -186,7 +197,12 @@
 
         <el-form-item label="排序">
           <el-input-number v-model="form.sort_order" :min="0" style="width: 100%" />
-          <div class="field-hint">数值越小在小程序中排越前面</div>
+          <div class="field-hint">数值越小在小程序中排越前面（主推卡固定置顶）</div>
+        </el-form-item>
+
+        <el-form-item label="主推旗舰卡">
+          <el-switch v-model="form.is_featured" />
+          <div class="field-hint">开启后该卡在小程序以深绿旗舰卡置顶展示（每门店最多 1 张，开启将自动替换原主推；全关则为极简全白卡）</div>
         </el-form-item>
 
         <el-form-item label="上架售卖">
@@ -340,6 +356,7 @@ const list = ref<any[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const togglingId = ref<number | null>(null)
+const featuringId = ref<number | null>(null)
 const showDialog = ref(false)
 const editingId = ref<number | null>(null)
 
@@ -424,6 +441,7 @@ function resetForm() {
     night_end: '',
     badge: '',
     remark: '',
+    is_featured: false,
     sort_order: 10,
     is_active: 1,
   })
@@ -505,6 +523,7 @@ function openEdit(row: any) {
     night_end: row.night_end || '',
     badge: row.badge || '',
     remark: row.remark || '',
+    is_featured: !!row.is_featured,
     sort_order: row.sort_order,
     is_active: row.is_active,
   })
@@ -531,6 +550,7 @@ async function submit() {
       night_end: form.card_type === 'night_monthly' ? (form.night_end || null) : null,
       badge: form.badge || null,
       remark: form.remark || null,
+      is_featured: !!form.is_featured,
       sort_order: form.sort_order ?? 0,
       is_active: form.is_active ? 1 : 0,
     }
@@ -555,6 +575,17 @@ async function toggleActive(row: any, active: boolean) {
     ElMessage.success(active ? '已上架到小程序' : '已下架')
   } finally {
     togglingId.value = null
+  }
+}
+
+async function toggleFeatured(row: any, featured: boolean) {
+  featuringId.value = row.id
+  try {
+    await http.patch(`/admin/card-packages/${row.id}`, { is_featured: featured })
+    ElMessage.success(featured ? `已将「${row.name}」设为主推旗舰卡` : '已取消主推')
+    await load()
+  } finally {
+    featuringId.value = null
   }
 }
 

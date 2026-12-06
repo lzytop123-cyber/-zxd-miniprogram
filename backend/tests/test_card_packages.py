@@ -318,6 +318,18 @@ def test_template_import_copy_and_legacy_bill_type_purchase(client_ctx):
     assert legacy_buy.status_code == 200
     assert legacy_buy.json()["data"]["card_name"] == "10次畅学卡"
 
+    # 4. 主推开关：同一门店仅保留 1 张主推旗舰卡，且在小程序列表中置顶
+    s1_pkgs = client.get(f"/api/card/packages?store_id={store1.id}").json()["data"]["items"]
+    assert s1_pkgs[0]["name"] == "50小时分次卡"
+    assert s1_pkgs[0]["is_featured"] is True
+    pkg4 = next(p for p in s1_pkgs if p["name"] == "4小时畅学卡")
+    feat_res = client.patch(f"/api/admin/card-packages/{pkg4['id']}", json={"is_featured": True})
+    assert feat_res.status_code == 200
+    s1_pkgs_after = client.get(f"/api/card/packages?store_id={store1.id}").json()["data"]["items"]
+    assert s1_pkgs_after[0]["name"] == "4小时畅学卡"
+    assert s1_pkgs_after[0]["is_featured"] is True
+    assert sum(1 for p in s1_pkgs_after if p["is_featured"]) == 1
+
 
 def test_validation_and_permission_guards(client_ctx):
     client, _, store1, _, _, _ = client_ctx

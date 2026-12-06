@@ -53,6 +53,7 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE period_cards ADD COLUMN allow_multi_use INTEGER",
     "ALTER TABLE card_purchase_orders ADD COLUMN package_id INTEGER",
     "ALTER TABLE card_purchase_orders ADD COLUMN package_name VARCHAR(100)",
+    "ALTER TABLE card_packages ADD COLUMN is_featured INTEGER DEFAULT 0",
 ]
 
 # 性能索引（存量库补建；已存在时忽略）
