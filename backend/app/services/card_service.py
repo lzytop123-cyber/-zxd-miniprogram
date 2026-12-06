@@ -134,7 +134,7 @@ def is_office_night_monthly_card(card: PeriodCard) -> bool:
     if card.card_type != CardType.monthly:
         return False
     name = _normalize_card_name(card.card_name)
-    if any(k in name for k in ("上班族", "晚自习", "夜读")):
+    if any(k in name for k in ("上班族", "晚自习", "夜读", "晚间月卡", "晚间学习月卡", "夜间月卡")):
         return True
     # 误发为 monthly 的夜读卡兑换时会写入 daily_start
     return card.daily_start is not None

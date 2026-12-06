@@ -51,6 +51,47 @@ def test_guess_session_does_not_steal_50h():
     assert guess_reward_from_name("五次卡") == (RewardType.session, 5)
 
 
+def test_guess_new_marketing_titles():
+    cases = [
+        ("开业特惠 | 专属月卡 | 位置不限", (RewardType.month_pass, 30)),
+        ("新客2小时体验卡 | 灵活安排学习时间", (RewardType.hours, 2)),
+        ("理工大店团购四小时", (RewardType.hours, 4)),
+        ("90天备考冲刺卡 | 考研考公长期学习", (RewardType.quarter_pass, 90)),
+        ("晚间学习月卡 | 上班族提升专享", (RewardType.night_monthly, 30)),
+        ("晚间学习月卡 | 灵活安排", (RewardType.night_monthly, 30)),
+        ("晚间月卡", (RewardType.night_monthly, 30)),
+        ("晚间4小时体验卡", (RewardType.hours, 4)),
+        ("10次学习卡 | 灵活安排学习计划", (RewardType.session, 10)),
+        ("50小时学习卡 | 自由安排学习时间", (RewardType.hours, 50)),
+        ("7天备考周卡 | 连续学习冲刺", (RewardType.week_pass, 7)),
+        ("7天备考冲刺卡", (RewardType.week_pass, 7)),
+        ("14天冲刺卡", (RewardType.week_pass, 14)),
+        ("双周冲刺卡", (RewardType.week_pass, 14)),
+        ("30天备考冲刺卡", (RewardType.month_pass, 30)),
+        ("60天备考冲刺卡", (RewardType.month_pass, 60)),
+        ("半年备考冲刺卡", (RewardType.month_pass, 180)),
+        ("2天体验卡", (RewardType.day_pass, 2)),
+        ("5天畅学卡", (RewardType.day_pass, 5)),
+        ("「暑期」双月卡", (RewardType.month_pass, 60)),
+        ("新客专享·30天学习月卡 | 长期备考推荐", (RewardType.month_pass, 30)),
+        ("学习日卡 | 当天畅享学习空间", (RewardType.day_pass, 1)),
+        ("单日卡 | 全区域通用", (RewardType.day_pass, 1)),
+        ("24小时自习室 | 90天备考冲刺卡", (RewardType.quarter_pass, 90)),
+        ("季卡（有效期180天）", (RewardType.quarter_pass, 90)),
+        ("4小时体验卡（90天内有效）", (RewardType.hours, 4)),
+    ]
+    for title, expected in cases:
+        assert guess_reward_from_name(title) == expected, title
+
+
+def test_parse_days_ignores_validity_phrases():
+    assert parse_pass_days_from_name("季卡（有效期180天）") is None
+    assert parse_pass_days_from_name("4小时体验卡（90天内有效）") is None
+    assert parse_pass_days_from_name("有效期180天·90天备考卡") == 90
+    assert parse_pass_days_from_name("半年卡") == 180
+    assert parse_pass_days_from_name("双周体验卡") == 14
+
+
 if __name__ == "__main__":
     test_parse_nine_month_card()
     test_parse_bimonthly()
@@ -58,4 +99,6 @@ if __name__ == "__main__":
     test_guess_nine_month_mapping()
     test_parse_hours_chinese_and_arabic()
     test_guess_session_does_not_steal_50h()
+    test_guess_new_marketing_titles()
+    test_parse_days_ignores_validity_phrases()
     print("ok")

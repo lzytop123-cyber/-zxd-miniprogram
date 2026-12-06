@@ -111,27 +111,29 @@ def sync_mapping_hours_from_title(mapping: MeituanDealMapping, ticket_name: str)
 
 
 def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
-    """根据团购名称推断权益类型（供后台待配置项参考）。"""
+    """根据团购名称推断权益类型（供后台待配置项及新团购自动建映射参考）。"""
     if not name:
         return RewardType.hours, 4
+    norm = name.replace(" ", "").replace("　", "")
     pass_days = parse_pass_days_from_name(name)
-    if "季卡" in name:
+    if "季卡" in norm or "季度卡" in norm:
         return RewardType.quarter_pass, pass_days or 90
-    if "上班族" in name and "月" in name:
+    if "晚自习" in norm or (
+        any(k in norm for k in ("上班族", "晚间", "夜")) and "月" in norm
+    ):
         return RewardType.night_monthly, pass_days or 30
-    if "晚自习" in name or ("夜" in name and "月" in name):
-        return RewardType.night_monthly, pass_days or 30
-    if "周卡" in name or (pass_days and "周" in name):
+    if "周卡" in norm or "双周" in norm or (pass_days and "周" in norm):
         return RewardType.week_pass, pass_days or 7
-    if pass_days and re.search(r"月", name):
+    if "半年" in norm:
+        return RewardType.month_pass, pass_days or 180
+    if pass_days and "月" in norm:
         return RewardType.month_pass, pass_days
-    if "月卡" in name or re.search(r"\d+月", name):
+    if "月卡" in norm or re.search(r"\d+个?月", norm):
         return RewardType.month_pass, pass_days or 30
-    if "三天" in name or "3天" in name:
+    if "三天" in norm or "3天" in norm:
         return RewardType.day_pass, 3
-    if "日卡" in name:
+    if "日卡" in norm or "单日卡" in norm or "一天卡" in norm or "1天卡" in norm:
         return RewardType.day_pass, 1
-    norm = (name or "").replace(" ", "").replace("　", "")
     session_match = re.search(r"(\d+)次", norm)
     if session_match:
         return RewardType.session, int(session_match.group(1))
@@ -142,7 +144,15 @@ def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
     parsed_hours = parse_hours_from_name(name)
     if parsed_hours:
         return RewardType.hours, parsed_hours
-    if "小时" in name:
+    if pass_days:
+        if pass_days >= 90:
+            return RewardType.quarter_pass, pass_days
+        if pass_days >= 28:
+            return RewardType.month_pass, pass_days
+        if pass_days >= 7:
+            return RewardType.week_pass, pass_days
+        return RewardType.day_pass, pass_days
+    if "小时" in norm:
         return RewardType.hours, 4
     return RewardType.day_pass, 1
 
