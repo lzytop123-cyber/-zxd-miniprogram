@@ -33,7 +33,6 @@ def main() -> int:
     assert prepared["ticketData"]["dealPrice"] == 19.9
     assert prepared["payAmount"] == 19.9
     assert prepared["_yunfei_op_poi_id"] == "poi-ligongda"
-    assert prepared["_yunfei_verify_count"] == 1
     print("ok")
     return 0
 

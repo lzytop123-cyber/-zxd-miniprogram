@@ -1,6 +1,7 @@
 """团购先由店长确认再兑换、美团和抖音分开设置通道、从云飞同步团购（全部使用虚构数据）。"""
 
 import asyncio
+import json
 from datetime import datetime, time, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -604,3 +605,68 @@ def test_sync_recognizes_prebuilt_deals_and_lists_upcoming_ones(db):
     assert set(_pending(db)) == {"S2", "S3"}, "一个团购有几个套餐时要分别设置"
     upcoming = YunfeiService._normalize_deal({"dealId": 5, "title": "新品", "saleStatus": 1})
     assert upcoming["on_sale"] is True
+
+
+# ---- 云飞核销 ----
+
+def _yunfei_api(*replies):
+    """依次返回给定结果的假云飞，记录每次请求。"""
+    calls, queue = [], list(replies)
+
+    def handler(request):
+        if request.url.path.endswith("oauth/token"):
+            token = f"t{sum(c[0] == 'token' for c in calls) + 1}"
+            calls.append(("token", None))
+            return httpx.Response(200, json={"code": 200, "data": {"accessToken": token, "expiresIn": 2592000}})
+        calls.append((request.url.params["access_token"], json.loads(request.content)))
+        return httpx.Response(200, json=queue.pop(0))
+
+    real = httpx.AsyncClient
+    return calls, patch.object(yunfei.httpx, "AsyncClient",
+                               lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+
+@pytest.fixture()
+def yunfei_token(monkeypatch):
+    monkeypatch.setattr(yunfei, "_token_cache", {"access_token": "", "expires_at": 0.0})
+    monkeypatch.setattr(yunfei, "yunfei_configured", lambda: True)
+
+
+def test_one_code_uses_only_one_coupon_of_a_multi_coupon_order(yunfei_token):
+    # verifyCount 是同一订单里还没用的张数，不能原样拿去核销
+    data = {"dealId": 1, "dealTitle": "月卡", "receiptCode": "c1", "verifyCount": 3}
+    calls, api = _yunfei_api({"code": 200, "data": data}, {"code": 200, "data": {**data, "verifyCount": 1}})
+    with api:
+        prepared = asyncio.run(YunfeiService.prepare(1, "c1", "222"))
+        asyncio.run(YunfeiService.consume(1, "c1", prepared))
+    assert [(body["type"], body.get("verifyCount")) for _, body in calls[1:]] == [("1", None), ("2", 1)]
+
+
+def test_expired_yunfei_token_is_renewed_once(yunfei_token):
+    expired = {"code": 11004, "msg": "token已失效"}
+    good = {"code": 200, "data": {"dealId": 1, "receiptCode": "c1"}}
+    calls, api = _yunfei_api(expired, good)
+    with api:
+        asyncio.run(YunfeiService.prepare(1, "c1", "222"))
+    assert [c[0] for c in calls] == ["token", "t1", "token", "t2"]
+
+    calls, api = _yunfei_api(expired, expired)
+    with api, pytest.raises(ValueError, match="token已失效"):
+        asyncio.run(YunfeiService.prepare(1, "c1", "222"))
+
+
+def test_deal_settings_are_saved_one_at_a_time(db):
+    body = {"deal_id": "D1", "deal_name": "月卡", "reward_type": "month_pass", "reward_value": 30, "platform": 1}
+    with redis_client.RedisLock(waiting_redemption.PENDING_LOCK), patch.object(redis_client.time, "sleep"), \
+            patch.object(redis_client.time, "monotonic", side_effect=[0, 9]), pytest.raises(HTTPException) as busy:
+        admin.create_deal_mapping(admin.DealMappingCreateRequest(**body), BackgroundTasks(), _hq(db), db)
+    assert busy.value.status_code == 409
+
+    with Platform() as p:
+        p.redeem(db)
+        pending = _pending(db)["D1"]
+        _resolve(db, pending, reward_type="month_pass", reward_value=30)
+        with pytest.raises(HTTPException) as done:
+            _resolve(db, pending, reward_type="month_pass", reward_value=30)
+    assert done.value.status_code == 404
+    assert db.scalar(select(func.count(MeituanDealMapping.id))) == 1

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import logging
@@ -30,6 +31,7 @@ from app.services.admin_permissions import (
     permission_summary,
 )
 from app.core.config import settings
+from app.core.redis_client import RedisLock
 from app.core.static_url import public_static_path, public_static_url
 from app.core.security import create_access_token, hash_password, verify_password
 from app.core.worker_route import in_worker
@@ -111,7 +113,7 @@ from app.services.deal_mapping_service import (
 )
 from app.services.deal_sync import PLATFORM_LABELS, sync_platforms, sync_store_deals
 from app.services.exchange_setting import infer_store_from_deal_name
-from app.services.waiting_redemption import decline_waiting, redeem_waiting
+from app.services.waiting_redemption import PENDING_LOCK, decline_waiting, redeem_waiting
 from app.services.schema_migrate import get_last_migration_result, run_schema_migrations
 from app.services.login_guard import check_login_attempt, clear_login_attempts
 from app.services.reservation_cancel import is_unused_paid
@@ -812,6 +814,17 @@ def list_deal_mappings(
     )
 
 
+@contextmanager
+def _saving_deal(db: Session):
+    """逐个保存：连点或两个人同时保存同一个团购，不会建出两条一样的配置。"""
+    with RedisLock(PENDING_LOCK, expire=30, wait=5) as lock:
+        if not lock.acquired:
+            raise HTTPException(status_code=409, detail="正在处理其他团购，请稍后再试")
+        # 结束等锁前的读快照
+        db.commit()
+        yield
+
+
 @router.post("/deal-mappings", response_model=ResponseModel)
 def create_deal_mapping(
     body: DealMappingCreateRequest,
@@ -830,35 +843,36 @@ def create_deal_mapping(
         if body.store_id is not None
         else MeituanDealMapping.store_id.is_(None)
     )
-    dup = db.scalar(
-        select(MeituanDealMapping).where(
-            MeituanDealMapping.deal_id == deal_id,
-            MeituanDealMapping.platform == body.platform,
-            MeituanDealMapping.is_active == 1,
-            store_filter,
+    with _saving_deal(db):
+        dup = db.scalar(
+            select(MeituanDealMapping).where(
+                MeituanDealMapping.deal_id == deal_id,
+                MeituanDealMapping.platform == body.platform,
+                MeituanDealMapping.is_active == 1,
+                store_filter,
+            )
         )
-    )
-    if dup:
-        raise HTTPException(status_code=400, detail="该适用范围下已存在相同 Deal ID 的映射，请直接编辑")
-    limit = body.limit_per_user
-    if "limit_per_user" not in body.model_fields_set:
-        limit = guess_limit_per_user_from_name(body.deal_name or "")
-    row = MeituanDealMapping(
-        store_id=body.store_id,
-        deal_id=deal_id,
-        deal_name=body.deal_name,
-        reward_type=body.reward_type,
-        reward_value=body.reward_value,
-        platform=body.platform,
-        is_active=body.is_active,
-        limit_per_user=limit,
-        confirmed_at=datetime.now(),
-    )
-    db.add(row)
-    if body.is_active:
-        mark_pending_resolved(db, platform=body.platform, deal_id=deal_id, store_id=body.store_id)
-    db.commit()
-    db.refresh(row)
+        if dup:
+            raise HTTPException(status_code=400, detail="该适用范围下已存在相同 Deal ID 的映射，请直接编辑")
+        limit = body.limit_per_user
+        if "limit_per_user" not in body.model_fields_set:
+            limit = guess_limit_per_user_from_name(body.deal_name or "")
+        row = MeituanDealMapping(
+            store_id=body.store_id,
+            deal_id=deal_id,
+            deal_name=body.deal_name,
+            reward_type=body.reward_type,
+            reward_value=body.reward_value,
+            platform=body.platform,
+            is_active=body.is_active,
+            limit_per_user=limit,
+            confirmed_at=datetime.now(),
+        )
+        db.add(row)
+        if body.is_active:
+            mark_pending_resolved(db, platform=body.platform, deal_id=deal_id, store_id=body.store_id)
+        db.commit()
+        db.refresh(row)
     background.add_task(redeem_waiting, row.platform, row.deal_id)
     return ResponseModel(message="已添加", data={"id": row.id})
 
@@ -1077,26 +1091,27 @@ def resolve_pending_deal_mapping(
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    pending = db.get(PendingDealMapping, pending_id)
-    if not pending or pending.status != "pending":
-        raise HTTPException(status_code=404, detail="待确认的团购不存在或已处理")
     assert_store_access(admin, body.store_id)
     if body.store_id is not None and not db.get(Store, body.store_id):
         raise HTTPException(status_code=404, detail="门店不存在")
     if body.reward_type is None or not body.reward_value or body.reward_value < 1:
         raise HTTPException(status_code=400, detail="请选择发什么卡，并填写天数、小时数或次数")
-    name = (body.deal_name or "").strip() or pending.deal_name
-    limit = body.limit_per_user
-    mapping = resolve_pending_deal(
-        db,
-        pending,
-        store_id=body.store_id,
-        reward_type=body.reward_type,
-        reward_value=body.reward_value,
-        limit_per_user=limit if limit is not None else guess_limit_per_user_from_name(name or ""),
-        deal_name=name,
-    )
-    db.commit()
+    with _saving_deal(db):
+        pending = db.get(PendingDealMapping, pending_id)
+        if not pending or pending.status != "pending":
+            raise HTTPException(status_code=404, detail="待确认的团购不存在或已处理")
+        name = (body.deal_name or "").strip() or pending.deal_name
+        limit = body.limit_per_user
+        mapping = resolve_pending_deal(
+            db,
+            pending,
+            store_id=body.store_id,
+            reward_type=body.reward_type,
+            reward_value=body.reward_value,
+            limit_per_user=limit if limit is not None else guess_limit_per_user_from_name(name or ""),
+            deal_name=name,
+        )
+        db.commit()
     background.add_task(redeem_waiting, mapping.platform, mapping.deal_id)
     return ResponseModel(
         message="已设置，等待中的券会自动兑换",

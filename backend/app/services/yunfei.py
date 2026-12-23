@@ -38,6 +38,10 @@ def _base() -> str:
     return (settings.yunfei_base_url or "http://wspacebot.yunfeiwork.com").rstrip("/")
 
 
+# accessToken 不存在、失效或被撤销：请求没有执行，换新的再发一次是安全的
+_TOKEN_INVALID = {"11003", "11004"}
+
+
 def _raise_biz(data: dict) -> None:
     code = data.get("code")
     if code in (200, "200", "SUCCESS"):
@@ -130,7 +134,6 @@ class YunfeiService:
             "payAmount": pay_amount,
             "_yunfei_prepare": data,
             "_yunfei_op_poi_id": op_poi_id,
-            "_yunfei_verify_count": verify_count,
         }
 
     @staticmethod
@@ -141,7 +144,6 @@ class YunfeiService:
         op_poi_id: str,
         platform: int,
         typ: str,
-        verify_count: int | None = None,
     ) -> dict:
         body: dict[str, Any] = {
             "opPoiId": str(op_poi_id).strip(),
@@ -150,7 +152,8 @@ class YunfeiService:
             "type": str(typ),
         }
         if typ == "2":
-            body["verifyCount"] = int(verify_count or 1)
+            # 查券返回的 verifyCount 是同一订单里还没用的张数。每个券码只发一张卡，所以只核销一张
+            body["verifyCount"] = 1
         data = await YunfeiService._call(client, "receipt/consume", body)
         payload = data.get("data")
         if not isinstance(payload, dict):
@@ -159,14 +162,21 @@ class YunfeiService:
 
     @staticmethod
     async def _call(client: httpx.AsyncClient, path: str, body: dict[str, Any]) -> dict:
-        token = await YunfeiService._get_access_token(client)
-        resp = await client.post(
-            f"{_base()}/wspace-openapi/partner/tuangou/{path}",
-            params={"access_token": token},
-            headers={"Content-Type": "application/json"},
-            json=body,
-        )
-        data = resp.json()
+        for retry in (True, False):
+            token = await YunfeiService._get_access_token(client)
+            resp = await client.post(
+                f"{_base()}/wspace-openapi/partner/tuangou/{path}",
+                params={"access_token": token},
+                headers={"Content-Type": "application/json"},
+                json=body,
+            )
+            data = resp.json()
+            if retry and str(data.get("code")) in _TOKEN_INVALID:
+                # 云飞在有效期过半后会换发新的，别处取过新的，这里缓存的就可能失效
+                if _token_cache.get("access_token") == token:
+                    _token_cache["access_token"] = ""
+                continue
+            break
         _raise_biz(data)
         return data
 
@@ -258,21 +268,9 @@ class YunfeiService:
                 oid = ""
         if not oid:
             raise ValueError("云飞核销缺少门店 opPoiId，请重新验券")
-        verify_count = prepared.get("_yunfei_verify_count")
-        if verify_count is None:
-            try:
-                info = json.loads(prepared.get("ticketInfo") or "{}")
-                verify_count = info.get("verifyCount") or 1
-            except Exception:
-                verify_count = 1
         timeout = settings.yunfei_timeout_ms / 1000.0
         async with httpx.AsyncClient(timeout=timeout) as client:
             raw = await YunfeiService._receipt(
-                client,
-                code=code,
-                op_poi_id=oid,
-                platform=platform,
-                typ="2",
-                verify_count=int(verify_count or 1),
+                client, code=code, op_poi_id=oid, platform=platform, typ="2"
             )
             return json.dumps(raw, ensure_ascii=False)
