@@ -45,6 +45,16 @@ def is_refund_pending(reservation: Reservation) -> bool:
     )
 
 
+def is_unused_paid(reservation: Reservation) -> bool:
+    """微信付了款但时段内没有入座，到时自动结束；没有人申请过退款。"""
+    return (
+        reservation.status == 3
+        and reservation.pay_type == PayType.wechat
+        and reservation.pay_status == 1
+        and not reservation.refund_remark
+    )
+
+
 def settle_refund_offline(db: Session, reservation: Reservation, remark: str) -> str:
     """登记已用微信以外的方式（或在商户平台手动）退给用户的订单，之后不再向微信提交。"""
     db.commit()

@@ -54,6 +54,7 @@ from app.services.csv_export import export_reservations_csv, export_study_stats_
 from app.services.deal_template_service import import_deal_templates, list_deal_templates
 from app.services.points import adjust_points
 from app.core.static_url import public_static_url
+from app.services.reservation_cancel import is_unused_paid, settle_refund_offline
 from app.services.seat_setup import seat_code_to_slot, store_seat_summary
 from app.services.store_seat_maps import get_published_map, is_image_mode
 from app.services.subscribe_notify import (
@@ -826,8 +827,6 @@ def mark_reservation_refund(
         raise HTTPException(status_code=404, detail="订单不存在")
     assert_store_access(admin, reservation.store_id)
     if body.settled_offline:
-        from app.services.reservation_cancel import settle_refund_offline
-
         message = settle_refund_offline(db, reservation, body.remark.strip())
         log_admin_action(
             db,
@@ -840,7 +839,12 @@ def mark_reservation_refund(
         db.commit()
         return ResponseModel(message=message)
     db.refresh(reservation, with_for_update=True)
-    if reservation.status == 3 and reservation.pay_status == 1 and reservation.pay_type == PayType.wechat:
+    if (
+        reservation.status == 3
+        and reservation.pay_status == 1
+        and reservation.pay_type == PayType.wechat
+        and not is_unused_paid(reservation)
+    ):
         raise HTTPException(status_code=409, detail="微信退款待确认，请使用重试退款核对实际结果")
     if reservation.pay_status != 1:
         raise HTTPException(status_code=400, detail="仅已付款订单可登记退款")

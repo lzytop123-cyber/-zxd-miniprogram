@@ -15,6 +15,7 @@ from app.db.session import Base
 from app.models import AdminUser, BillType, Coupon, PayType, Reservation, Seat, Store, User, Zone
 from app.schemas.reservation import ReservationCreateRequest, ReservationPayRequest
 from app.services.booking import finalize_expired_reservation
+from app.services.reservation_cancel import REFUND_PENDING
 
 
 class ReleaseTransactionTests(IsolatedAsyncioTestCase):
@@ -193,6 +194,7 @@ class ReleaseTransactionTests(IsolatedAsyncioTestCase):
     async def test_pending_wechat_refund_cannot_be_manually_marked_complete(self):
         order = self.orders[0]
         order.status, order.pay_type, order.pay_status = 3, PayType.wechat, 1
+        order.refund_remark = REFUND_PENDING
         actor = AdminUser(username="release_admin", password_hash="unused", role="hq")
         self.db.add(actor)
         self.db.commit()

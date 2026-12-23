@@ -102,6 +102,7 @@ from app.services.card_service import BILL_TYPE_LABELS
 from app.services.deal_mapping_service import mark_pending_resolved_by_deal_id, resolve_pending_deal
 from app.services.schema_migrate import get_last_migration_result, run_schema_migrations
 from app.services.login_guard import check_login_attempt, clear_login_attempts
+from app.services.reservation_cancel import is_unused_paid
 from app.services.seat_lock import lock_seats
 from app.services.seat_setup import ensure_store_seats, migrate_store_seat_codes, seat_code_to_slot, store_seat_summary
 from app.services.wechat_pay import WechatPayService
@@ -231,7 +232,10 @@ def admin_reservations(
             Reservation.status == 3,
             or_(
                 (Reservation.pay_status == 0) & Reservation.paid_at.is_not(None),
-                (Reservation.pay_status == 1) & (Reservation.pay_type == PayType.wechat),
+                # 申请过退款才会写 refund_remark；没入座的订单不算待退款
+                (Reservation.pay_status == 1)
+                & (Reservation.pay_type == PayType.wechat)
+                & (func.coalesce(Reservation.refund_remark, "") != ""),
             ),
         )
     if status is not None:
@@ -1396,8 +1400,13 @@ def _reservation_admin_item(db: Session, r: Reservation) -> dict | None:
     base["user_phone"] = user.phone if user else None
     base["pay_type"] = r.pay_type.value if r.pay_type else None
     base["refund_remark"] = r.refund_remark
+    unused_paid = is_unused_paid(r)
+    if unused_paid:
+        base["status_label"] = "未入座"
+        base["status_hint"] = "已付款，预约时段内没有入座；没有申请过退款"
     base["refund_state"] = (
-        "pending" if r.status == 3 and (
+        "unused" if unused_paid
+        else "pending" if r.status == 3 and (
             (r.pay_status == 0 and r.paid_at) or (r.pay_status == 1 and r.pay_type == PayType.wechat)
         )
         else "wechat_confirmed" if r.pay_status == 2 and r.refund_remark == "预约冲突或取消后到账，已原路退款"

@@ -314,5 +314,29 @@ def test_user_cannot_refund_a_finished_no_show(env):
     refund.assert_not_called()
 
 
+def test_unused_paid_order_is_not_listed_as_pending_refund(env):
+    """付了款没入座的订单没有申请过退款，后台不能显示成待退款。"""
+    db, _, _, _, hq = env
+    unused = _order(env, 0, 0, 9, 11, pay_type=PayType.wechat, status=3)
+    asked = [_stuck(env, LEGACY_REFUND_PENDING), _stuck(env, REFUND_PENDING)]
+
+    def listed(**filters):
+        data = admin.admin_reservations(page=1, page_size=20, admin=hq, db=db, **filters).data
+        return {item["order_no"]: item for item in data.items}
+
+    assert set(listed(refund_pending=True)) == {order.order_no for order in asked}
+    rows = listed()
+    assert rows[unused.order_no]["refund_state"] == "unused"
+    assert rows[unused.order_no]["status_label"] == "未入座"
+    assert {rows[order.order_no]["refund_state"] for order in asked} == {"pending"}
+
+    # 店里另外退了钱时仍可登记，不会向微信提交
+    with patch.object(WechatPayService, "refund") as refund:
+        admin_tools.mark_reservation_refund(
+            unused.id, admin_tools.RefundMarkRequest(remark="店长同意退款，已转账"), hq, db)
+        refund.assert_not_called()
+    assert listed()[unused.order_no]["refund_state"] == "manual"
+
+
 def test_late_payment_uses_the_auto_checked_remark():
     assert payment.REFUND_PENDING == REFUND_PENDING != LEGACY_REFUND_PENDING
