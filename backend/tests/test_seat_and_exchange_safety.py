@@ -26,7 +26,7 @@ from app.models import (
     AdminOperationLog, AdminUser, BillType, BleLock, DoorLog, MeituanDealMapping, MeituanOrder,
     MeituanOrderStatus, PayType, PeriodCard, Reservation, RewardType, Seat, Store, User, Zone,
 )
-from app.services import platform_receipts, receipts, seat_lock
+from app.services import platform_receipts, receipts, schema_migrate, seat_lock
 from app.services.reservation_cancel import LEGACY_REFUND_PENDING, REFUND_PENDING
 from app.services.wechat_pay import WechatPayService
 from app.tasks import scheduler
@@ -350,3 +350,20 @@ def test_unused_paid_order_is_not_listed_as_pending_refund(env):
 
 def test_late_payment_uses_the_auto_checked_remark():
     assert payment.REFUND_PENDING == REFUND_PENDING != LEGACY_REFUND_PENDING
+
+
+def test_startup_keeps_late_verified_times(env, monkeypatch):
+    """当天上午扫码、傍晚才核销成功的券，重启后核销时间不变；2026-09-20 以前的旧数据仍会纠正。"""
+    db = env[0]
+    for code, created in (("late", datetime(2026, 12, 20, 10)), ("old", datetime(2026, 8, 1, 10))):
+        db.add(MeituanOrder(
+            user_id=1, coupon_code=code, status=MeituanOrderStatus.verified, created_at=created,
+            verified_at=created + timedelta(hours=8),
+        ))
+    db.commit()
+    monkeypatch.setattr(schema_migrate, "engine", db.get_bind())
+    for _ in range(2):
+        assert not schema_migrate.run_schema_migrations(db).get("errors")
+    db.expire_all()
+    hours = dict(db.execute(select(MeituanOrder.coupon_code, MeituanOrder.verified_at)).all())
+    assert hours == {"late": datetime(2026, 12, 20, 18), "old": datetime(2026, 8, 1, 10)}

@@ -317,7 +317,8 @@ def run_schema_migrations(db: Session) -> dict:
         db.rollback()
         errors.append(f"backfill seats: {exc.__class__.__name__}")
 
-    # 核销时间曾用本地 now 写入，后台按 UTC+8 展示会多出约 8 小时；纠偏与 created_at 差约 8h 的旧数据
+    # 核销时间曾用本地 now 写入，后台按 UTC+8 展示会多出约 8 小时；纠偏与 created_at 差约 8h 的旧数据。
+    # 只处理 2026-09-20 以前的记录：之后写入的时间是对的，隔了约 8 小时才核销成功的券不能被改早。
     verified_tz_fix = 0
     try:
         if inspector.has_table("meituan_orders"):
@@ -326,7 +327,7 @@ def run_schema_migrations(db: Session) -> dict:
                     text(
                         "UPDATE meituan_orders "
                         "SET verified_at = datetime(verified_at, '-8 hours') "
-                        "WHERE verified_at IS NOT NULL AND created_at IS NOT NULL "
+                        "WHERE verified_at IS NOT NULL AND created_at < '2026-09-20' "
                         "AND (strftime('%s', verified_at) - strftime('%s', created_at)) "
                         "BETWEEN 25200 AND 32400"
                     )
@@ -336,7 +337,7 @@ def run_schema_migrations(db: Session) -> dict:
                     text(
                         "UPDATE meituan_orders "
                         "SET verified_at = DATE_SUB(verified_at, INTERVAL 8 HOUR) "
-                        "WHERE verified_at IS NOT NULL AND created_at IS NOT NULL "
+                        "WHERE verified_at IS NOT NULL AND created_at < '2026-09-20' "
                         "AND TIMESTAMPDIFF(SECOND, created_at, verified_at) "
                         "BETWEEN 25200 AND 32400"
                     )
