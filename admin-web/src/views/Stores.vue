@@ -98,7 +98,7 @@
 import { useIsMobile } from '../composables/useIsMobile'
 const isMobile = useIsMobile()
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
 import http from '../api/http'
 import StoreFormFields from '../components/StoreFormFields.vue'
@@ -128,6 +128,8 @@ function emptyForm() {
     wifi_password: '',
     meituan_shop_id: '',
     coupon_provider: '',
+    douyin_coupon_provider: '',
+    yunfei_shop_id: '',
     pay_account_id: null,
     benefits_isolated: 0,
     cover_images: [] as string[],
@@ -155,6 +157,11 @@ function removeCover(target: any, index: number) {
   target.cover_images.splice(index, 1)
 }
 
+function showError(e: any, fallback: string) {
+  const detail = e?.response?.data?.detail
+  ElMessage.error(typeof detail === 'string' ? detail : e?.message || fallback)
+}
+
 function buildPayload(data: any) {
   return {
     name: data.name,
@@ -167,6 +174,8 @@ function buildPayload(data: any) {
     wifi_password: data.wifi_password,
     meituan_shop_id: data.meituan_shop_id || null,
     coupon_provider: data.coupon_provider || null,
+    douyin_coupon_provider: data.douyin_coupon_provider || null,
+    yunfei_shop_id: data.yunfei_shop_id || null,
     pay_account_id: data.pay_account_id ?? null,
     benefits_isolated: data.benefits_isolated ? 1 : 0,
     cover_images: data.cover_images || [],
@@ -207,6 +216,8 @@ async function createStore() {
     ElMessage.success('门店已创建')
     showCreate.value = false
     load()
+  } catch (e) {
+    showError(e, '创建失败')
   } finally {
     saving.value = false
   }
@@ -217,7 +228,9 @@ function openEdit(row: any) {
     ...row,
     cover_images: [...(row.cover_images || [])],
     meituan_shop_id: row.meituan_shop_id || '',
-    coupon_provider: row.coupon_provider || '',
+    coupon_provider: row.coupon_provider === 'yunfei' ? 'yunfei' : '',
+    douyin_coupon_provider: row.douyin_coupon_provider === 'yunfei' ? 'yunfei' : '',
+    yunfei_shop_id: row.yunfei_shop_id || '',
     pay_account_id: row.pay_account_id ?? null,
     benefits_isolated: row.benefits_isolated ? 1 : 0,
   })
@@ -227,10 +240,14 @@ function openEdit(row: any) {
 async function save() {
   saving.value = true
   try {
-    await http.put(`/admin/stores/${form.id}`, buildPayload(form))
+    // 改用云飞时后台会先同步团购再决定能不能切换，最慢约一分钟
+    const res = await http.put(`/admin/stores/${form.id}`, buildPayload(form), { timeout: 85000 })
     ElMessage.success('已保存')
     showEdit.value = false
     load()
+    if (res.data.notice) await ElMessageBox.alert(res.data.notice, '核销通道').catch(() => {})
+  } catch (e) {
+    showError(e, '保存失败')
   } finally {
     saving.value = false
   }

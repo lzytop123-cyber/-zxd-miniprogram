@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import logging
@@ -5,7 +6,7 @@ import uuid
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -30,6 +31,7 @@ from app.services.admin_permissions import (
     permission_summary,
 )
 from app.core.config import settings
+from app.core.redis_client import RedisLock
 from app.core.static_url import public_static_path, public_static_url
 from app.core.security import create_access_token, hash_password, verify_password
 from app.core.worker_route import in_worker
@@ -52,6 +54,7 @@ from app.models import (
     MeituanOrder,
     MeituanOrderStatus,
     PendingDealMapping,
+    WaitingRedemption,
     PayAccount,
     PayType,
     PeriodCard,
@@ -99,7 +102,18 @@ from app.services.booking import (
 from app.services.business import find_busy_seat_ids, generate_order_no
 from app.services.card_service import refund_period_card_consume, repair_misissued_card_validity
 from app.services.card_service import BILL_TYPE_LABELS
-from app.services.deal_mapping_service import mark_pending_resolved_by_deal_id, resolve_pending_deal
+from app.services.deal_mapping_service import (
+    count_pending_deals,
+    guess_limit_per_user_from_name,
+    guess_reward_from_name,
+    mapping_limit_per_user,
+    mark_pending_resolved,
+    pending_store_filter,
+    resolve_pending_deal,
+)
+from app.services.deal_sync import PLATFORM_LABELS, sync_platforms, sync_store_deals
+from app.services.exchange_setting import infer_store_from_deal_name
+from app.services.waiting_redemption import PENDING_LOCK, decline_waiting, redeem_waiting
 from app.services.schema_migrate import get_last_migration_result, run_schema_migrations
 from app.services.login_guard import check_login_attempt, clear_login_attempts
 from app.services.reservation_cancel import is_unused_paid
@@ -577,6 +591,14 @@ class PendingDealResolveRequest(BaseModel):
     limit_per_user: int | None = None
 
 
+class DealMappingConfirmRequest(BaseModel):
+    ids: list[int]
+
+
+class DealSyncRequest(BaseModel):
+    store_id: int | None = None
+
+
 class CouponCreateRequest(BaseModel):
     user_id: int
     coupon_name: str
@@ -600,6 +622,8 @@ class AdminStoreItem(BaseModel):
     cover_images: list[str] = []
     meituan_shop_id: str | None = None
     coupon_provider: str | None = None
+    douyin_coupon_provider: str | None = None
+    yunfei_shop_id: str | None = None
     pay_account_id: int | None = None
     benefits_isolated: int = 0
     status: int
@@ -620,6 +644,8 @@ class AdminStoreUpdateRequest(BaseModel):
     cover_images: list[str] | None = None
     meituan_shop_id: str | None = None
     coupon_provider: str | None = None
+    douyin_coupon_provider: str | None = None
+    yunfei_shop_id: str | None = None
     pay_account_id: int | None = None
     benefits_isolated: int | None = None
     status: int | None = None
@@ -697,7 +723,9 @@ def _store_to_admin_item(store: Store) -> dict:
         "floor_plan": store.floor_plan,
         "cover_images": _cover_images_admin(store),
         "meituan_shop_id": store.meituan_shop_id,
-        "coupon_provider": (getattr(store, "coupon_provider", None) or "").strip() or None,
+        "coupon_provider": (store.coupon_provider or "").strip() or None,
+        "douyin_coupon_provider": (store.douyin_coupon_provider or "").strip() or None,
+        "yunfei_shop_id": store.yunfei_shop_id,
         "pay_account_id": store.pay_account_id,
         "benefits_isolated": int(getattr(store, "benefits_isolated", 0) or 0),
         "seat_map_mode": getattr(store, "seat_map_mode", None) or "legacy",
@@ -740,6 +768,14 @@ def _pricing_to_dict(rule: PricingRule) -> dict:
     }
 
 
+def _name_hint(mapping: MeituanDealMapping) -> dict | None:
+    """团购名称里的权益和配置不一致时返回名称里的权益，提醒店长核对。"""
+    guess = guess_reward_from_name(mapping.deal_name)
+    if guess is None or guess == (mapping.reward_type, mapping.reward_value):
+        return None
+    return {"reward_type": guess[0].value, "reward_value": guess[1]}
+
+
 @router.get("/deal-mappings", response_model=ResponseModel)
 def list_deal_mappings(
     platform: int | None = Query(None, ge=1, le=2),
@@ -769,21 +805,33 @@ def list_deal_mappings(
                 "reward_value": r.reward_value,
                 "platform": getattr(r, "platform", 1) or 1,
                 "is_active": r.is_active,
-                "limit_per_user": int(getattr(r, "limit_per_user", 0) or 0),
+                "limit_per_user": mapping_limit_per_user(r),
+                "confirmed": r.confirmed_at is not None,
+                "name_hint": _name_hint(r),
             }
             for r in rows
         ]
     )
 
 
+@contextmanager
+def _saving_deal(db: Session):
+    """逐个保存：连点或两个人同时保存同一个团购，不会建出两条一样的配置。"""
+    with RedisLock(PENDING_LOCK, expire=30, wait=5) as lock:
+        if not lock.acquired:
+            raise HTTPException(status_code=409, detail="正在处理其他团购，请稍后再试")
+        # 结束等锁前的读快照
+        db.commit()
+        yield
+
+
 @router.post("/deal-mappings", response_model=ResponseModel)
 def create_deal_mapping(
     body: DealMappingCreateRequest,
+    background: BackgroundTasks,
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    from app.services.deal_mapping_service import guess_limit_per_user_from_name
-
     assert_store_access(admin, body.store_id)
     if body.store_id is not None and not db.get(Store, body.store_id):
         raise HTTPException(status_code=404, detail="门店不存在")
@@ -795,33 +843,37 @@ def create_deal_mapping(
         if body.store_id is not None
         else MeituanDealMapping.store_id.is_(None)
     )
-    dup = db.scalar(
-        select(MeituanDealMapping).where(
-            MeituanDealMapping.deal_id == deal_id,
-            MeituanDealMapping.platform == body.platform,
-            MeituanDealMapping.is_active == 1,
-            store_filter,
+    with _saving_deal(db):
+        dup = db.scalar(
+            select(MeituanDealMapping).where(
+                MeituanDealMapping.deal_id == deal_id,
+                MeituanDealMapping.platform == body.platform,
+                MeituanDealMapping.is_active == 1,
+                store_filter,
+            )
         )
-    )
-    if dup:
-        raise HTTPException(status_code=400, detail="该适用范围下已存在相同 Deal ID 的映射，请直接编辑")
-    limit = body.limit_per_user
-    if not limit and body.deal_name:
-        limit = guess_limit_per_user_from_name(body.deal_name)
-    row = MeituanDealMapping(
-        store_id=body.store_id,
-        deal_id=deal_id,
-        deal_name=body.deal_name,
-        reward_type=body.reward_type,
-        reward_value=body.reward_value,
-        platform=body.platform,
-        is_active=body.is_active,
-        limit_per_user=limit,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    mark_pending_resolved_by_deal_id(db, deal_id)
+        if dup:
+            raise HTTPException(status_code=400, detail="该适用范围下已存在相同 Deal ID 的映射，请直接编辑")
+        limit = body.limit_per_user
+        if "limit_per_user" not in body.model_fields_set:
+            limit = guess_limit_per_user_from_name(body.deal_name or "")
+        row = MeituanDealMapping(
+            store_id=body.store_id,
+            deal_id=deal_id,
+            deal_name=body.deal_name,
+            reward_type=body.reward_type,
+            reward_value=body.reward_value,
+            platform=body.platform,
+            is_active=body.is_active,
+            limit_per_user=limit,
+            confirmed_at=datetime.now(),
+        )
+        db.add(row)
+        if body.is_active:
+            mark_pending_resolved(db, platform=body.platform, deal_id=deal_id, store_id=body.store_id)
+        db.commit()
+        db.refresh(row)
+    background.add_task(redeem_waiting, row.platform, row.deal_id)
     return ResponseModel(message="已添加", data={"id": row.id})
 
 
@@ -829,6 +881,7 @@ def create_deal_mapping(
 def update_deal_mapping(
     mapping_id: int,
     body: DealMappingUpdateRequest,
+    background: BackgroundTasks,
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
@@ -868,8 +921,16 @@ def update_deal_mapping(
         row.is_active = body.is_active
     if body.limit_per_user is not None:
         row.limit_per_user = body.limit_per_user
+    if body.reward_type is not None or body.reward_value is not None:
+        if body.limit_per_user is None:
+            row.limit_per_user = mapping_limit_per_user(row)
+        row.confirmed_at = datetime.now()
+    if row.is_active:
+        mark_pending_resolved(db, platform=row.platform or 1, deal_id=row.deal_id, store_id=row.store_id)
     db.commit()
     db.refresh(row)
+    # 改适用门店或重新启用后，可能有等待中的券可以兑换了
+    background.add_task(redeem_waiting, row.platform or 1, row.deal_id)
     return ResponseModel(
         message="映射已更新",
         data={
@@ -904,75 +965,163 @@ def update_deal_mapping_limit(
     )
 
 
+@router.post("/deal-mappings/confirm", response_model=ResponseModel)
+def confirm_deal_mappings(
+    body: DealMappingConfirmRequest,
+    admin: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """店长核对过，现有权益无误。"""
+    rows = db.scalars(select(MeituanDealMapping).where(MeituanDealMapping.id.in_(body.ids))).all()
+    for row in rows:
+        assert_store_access(admin, row.store_id)
+        # 没核对过的映射按名称限兑，核对后以这里的数值为准
+        row.limit_per_user = mapping_limit_per_user(row)
+        row.confirmed_at = datetime.now()
+    db.commit()
+    return ResponseModel(message=f"已核对 {len(rows)} 条", data={"count": len(rows)})
+
+
+@router.post("/deal-mappings/sync", response_model=ResponseModel)
+def sync_deal_mappings(
+    body: DealSyncRequest,
+    admin: AdminUser = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """从云飞同步团购列表，没建过卡的进入待确认。"""
+    store_id = scope_store_id(admin, body.store_id)
+    query = select(Store).where(Store.status == 1).order_by(Store.id)
+    if store_id:
+        query = query.where(Store.id == store_id)
+    jobs = [
+        (store.id, store.name, platform, store.yunfei_shop_id.strip())
+        for store in db.scalars(query).all()
+        for platform in sync_platforms(store)
+    ]
+    if not jobs:
+        raise HTTPException(status_code=400, detail="还没有填写云飞门店 ID，请先到“门店管理”里填写")
+    results = []
+    for job_store_id, store_name, platform, shop_id in jobs:
+        item = {"store_id": job_store_id, "store_name": store_name, "platform": platform}
+        try:
+            item.update(sync_store_deals(db, job_store_id, platform, shop_id))
+        except ValueError as e:
+            item["error"] = str(e)
+        results.append(item)
+    return ResponseModel(data=results)
+
+
 @router.get("/deal-mappings/pending", response_model=ResponseModel)
 def list_pending_deal_mappings(
     platform: int | None = Query(None, ge=1, le=2),
-    _: object = Depends(get_current_admin),
+    store_id: int | None = None,
+    admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
+    """同一个团购在几家店都待确认时合并成一条。"""
+    store_id = scope_store_id(admin, store_id)
     query = select(PendingDealMapping).where(PendingDealMapping.status == "pending")
+    waiting_query = select(
+        WaitingRedemption.platform, WaitingRedemption.deal_id, func.count()
+    ).where(WaitingRedemption.status == "waiting")
     if platform is not None:
         query = query.where(PendingDealMapping.platform == platform)
-    rows = db.scalars(query.order_by(PendingDealMapping.updated_at.desc())).all()
-    return ResponseModel(
-        data=[
-            {
+    if store_id:
+        query = query.where(pending_store_filter(store_id))
+        waiting_query = waiting_query.where(WaitingRedemption.store_id == store_id)
+    waiting = {
+        (p, deal_id): count
+        for p, deal_id, count in db.execute(
+            waiting_query.group_by(WaitingRedemption.platform, WaitingRedemption.deal_id)
+        ).all()
+    }
+    stores = db.scalars(select(Store).order_by(Store.id)).all()
+    open_stores = [s for s in stores if s.status == 1]
+    names = {s.id: s.name for s in stores}
+    items: dict[tuple, dict] = {}
+    for r in db.scalars(query.order_by(PendingDealMapping.id.desc())).all():
+        key = (r.platform, r.deal_id)
+        if key not in items:
+            previous = r.previous_deal_id and db.scalar(
+                select(MeituanDealMapping).where(
+                    MeituanDealMapping.deal_id == r.previous_deal_id,
+                    MeituanDealMapping.platform == r.platform,
+                    MeituanDealMapping.is_active == 1,
+                )
+            )
+            named = infer_store_from_deal_name(open_stores, r.deal_name or "")
+            channel_store = db.get(Store, r.store_id) if r.store_id else None
+            if store_id:
+                scope = store_id
+            elif named:
+                scope = named.id
+            elif r.platform == 1 or (channel_store and channel_store.douyin_coupon_provider == "yunfei"):
+                # 平台验券时已经校验过门店，默认全门店通用
+                scope = None
+            else:
+                scope = r.store_id
+            items[key] = {
                 "id": r.id,
                 "deal_id": r.deal_id,
                 "deal_name": r.deal_name,
                 "platform": r.platform,
-                "last_coupon_code": r.last_coupon_code,
+                "price": float(r.price) if r.price is not None else None,
                 "suggested_reward_type": r.suggested_reward_type.value if r.suggested_reward_type else None,
                 "suggested_reward_value": r.suggested_reward_value,
-                "hit_count": r.hit_count,
+                "suggestion_from": r.suggestion_from,
+                "suggested_limit": mapping_limit_per_user(previous)
+                if previous
+                else guess_limit_per_user_from_name(r.deal_name or ""),
+                "suggested_store_id": scope,
+                "store_names": [],
+                "waiting_count": waiting.get(key, 0),
                 "created_at": r.created_at.isoformat() if r.created_at else None,
-                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             }
-            for r in rows
-        ]
-    )
+        if r.store_id in names:
+            items[key]["store_names"].append(names[r.store_id])
+    # 有顾客在等的排前面
+    return ResponseModel(data=sorted(items.values(), key=lambda i: -i["waiting_count"]))
 
 
 @router.post("/deal-mappings/pending/{pending_id}/resolve", response_model=ResponseModel)
 def resolve_pending_deal_mapping(
     pending_id: int,
     body: PendingDealResolveRequest,
+    background: BackgroundTasks,
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    pending = db.get(PendingDealMapping, pending_id)
-    if not pending or pending.status != "pending":
-        raise HTTPException(status_code=404, detail="待配置项不存在")
     assert_store_access(admin, body.store_id)
-    try:
-        from app.services.deal_mapping_service import guess_limit_per_user_from_name, resolve_pending_deal
-
-        name = body.deal_name or pending.deal_name
+    if body.store_id is not None and not db.get(Store, body.store_id):
+        raise HTTPException(status_code=404, detail="门店不存在")
+    if body.reward_type is None or not body.reward_value or body.reward_value < 1:
+        raise HTTPException(status_code=400, detail="请选择发什么卡，并填写天数、小时数或次数")
+    with _saving_deal(db):
+        pending = db.get(PendingDealMapping, pending_id)
+        if not pending or pending.status != "pending":
+            raise HTTPException(status_code=404, detail="待确认的团购不存在或已处理")
+        name = (body.deal_name or "").strip() or pending.deal_name
         limit = body.limit_per_user
-        if limit is None:
-            limit = guess_limit_per_user_from_name(name or "")
         mapping = resolve_pending_deal(
             db,
-            pending_id,
+            pending,
             store_id=body.store_id,
-            reward_type=body.reward_type or pending.suggested_reward_type or RewardType.day_pass,
-            reward_value=body.reward_value if body.reward_value is not None else pending.suggested_reward_value,
+            reward_type=body.reward_type,
+            reward_value=body.reward_value,
+            limit_per_user=limit if limit is not None else guess_limit_per_user_from_name(name or ""),
             deal_name=name,
         )
-        if limit is not None and int(getattr(mapping, "limit_per_user", 0) or 0) != int(limit):
-            mapping.limit_per_user = int(limit)
-            db.commit()
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        db.commit()
+    background.add_task(redeem_waiting, mapping.platform, mapping.deal_id)
     return ResponseModel(
-        message="已配置并生效",
+        message="已设置，等待中的券会自动兑换",
         data={
             "id": mapping.id,
             "deal_id": mapping.deal_id,
             "deal_name": mapping.deal_name,
             "reward_type": mapping.reward_type.value,
             "reward_value": mapping.reward_value,
-            "limit_per_user": int(getattr(mapping, "limit_per_user", 0) or 0),
+            "limit_per_user": mapping.limit_per_user,
         },
     )
 
@@ -980,13 +1129,29 @@ def resolve_pending_deal_mapping(
 @router.post("/deal-mappings/pending/{pending_id}/dismiss", response_model=ResponseModel)
 def dismiss_pending_deal_mapping(
     pending_id: int,
-    _: object = Depends(get_current_admin),
+    store_id: int | None = None,
+    admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
+    store_id = scope_store_id(admin, store_id)
     pending = db.get(PendingDealMapping, pending_id)
-    if not pending or pending.status != "pending":
-        raise HTTPException(status_code=404, detail="待配置项不存在")
-    pending.status = "dismissed"
+    if (
+        not pending
+        or pending.status != "pending"
+        or (store_id and pending.store_id not in (None, store_id))
+    ):
+        raise HTTPException(status_code=404, detail="待确认的团购不存在或已处理")
+    # 列表里几家店合并成一条，忽略时也一起忽略
+    query = select(PendingDealMapping).where(
+        PendingDealMapping.status == "pending",
+        PendingDealMapping.platform == pending.platform,
+        PendingDealMapping.deal_id == pending.deal_id,
+    )
+    if store_id:
+        query = query.where(pending_store_filter(store_id))
+    for row in db.scalars(query).all():
+        row.status = "dismissed"
+    decline_waiting(db, platform=pending.platform, deal_id=pending.deal_id, store_id=store_id)
     db.commit()
     return ResponseModel(message="已忽略")
 
@@ -1186,6 +1351,71 @@ def get_store_admin(
     return ResponseModel(data=_store_to_admin_item(store))
 
 
+_CHANNEL_FIELDS = {1: "coupon_provider", 2: "douyin_coupon_provider"}
+
+
+def _check_coupon_channels(db: Session, data: dict, store: Store | None = None) -> None:
+    """整理并校验核销通道和门店 ID，结果写回 data。"""
+    for field in _CHANNEL_FIELDS.values():
+        if field in data:
+            raw = (data[field] or "").strip().lower()
+            if raw and raw not in ("yunlaoban", "yunfei"):
+                raise HTTPException(status_code=400, detail="核销通道仅支持 yunlaoban 或 yunfei")
+            data[field] = raw or None
+    for field in ("meituan_shop_id", "yunfei_shop_id"):
+        if field in data:
+            data[field] = (data[field] or "").strip() or None
+
+    def final(field: str):
+        return data[field] if field in data else getattr(store, field, None)
+
+    shop_id = final("yunfei_shop_id")
+    if not shop_id:
+        if "yunfei" in (final("coupon_provider"), final("douyin_coupon_provider")):
+            raise HTTPException(status_code=400, detail="核销通道选了云飞，请填写云飞门店 ID")
+        return
+    query = select(Store.name).where(Store.yunfei_shop_id == shop_id)
+    if store is not None:
+        query = query.where(Store.id != store.id)
+    used_by = db.scalar(query)
+    if used_by:
+        raise HTTPException(status_code=400, detail=f"云飞门店 ID {shop_id} 已用于“{used_by}”，请核对")
+
+
+def _channels_to_check(store: Store, data: dict) -> list[int]:
+    """这次保存后要新用上云飞（或更换云飞门店）的平台。"""
+    id_changed = data.get("yunfei_shop_id", store.yunfei_shop_id) != store.yunfei_shop_id
+    return [
+        platform
+        for platform, field in _CHANNEL_FIELDS.items()
+        if data.get(field, getattr(store, field)) == "yunfei"
+        and (getattr(store, field) != "yunfei" or id_changed)
+    ]
+
+
+def _check_yunfei_switch(
+    db: Session, store_id: int, platforms: list[int], yunfei_shop_id: str
+) -> tuple[bool, str]:
+    """换到云飞后团购编号可能和原通道不同，在售团购都确认过才切换。返回（能否切换, 给店长的说明）。"""
+    problems = []
+    names = "、".join(PLATFORM_LABELS[p] for p in platforms)
+    yunfei_name = ""
+    for platform in platforms:
+        label = PLATFORM_LABELS[platform]
+        try:
+            result = sync_store_deals(db, store_id, platform, yunfei_shop_id)
+        except ValueError as e:
+            problems.append(str(e))
+            continue
+        yunfei_name = result["yunfei_store_name"]
+        if result["pending"]:
+            problems.append(f"还有 {result['pending']} 个{label}团购没有设置发什么卡，请先到“团购映射”设置，再回来切换")
+    shown = f"云飞里的门店是“{yunfei_name}”。" if yunfei_name else ""
+    if problems:
+        return False, f"{names}核销通道没有切换，仍用原来的通道。{shown}{'；'.join(problems)}"
+    return True, f"{names}已改用云飞核销。{shown}请用一张真实的券试一次"
+
+
 @router.put("/stores/{store_id}", response_model=ResponseModel)
 def update_store_admin(
     store_id: int,
@@ -1217,11 +1447,15 @@ def update_store_admin(
             raise HTTPException(status_code=400, detail="收款账户不存在或已停用")
     if "benefits_isolated" in data:
         data["benefits_isolated"] = 1 if data["benefits_isolated"] else 0
-    if "coupon_provider" in data:
-        raw = (data["coupon_provider"] or "").strip().lower()
-        if raw and raw not in ("yunlaoban", "yunfei"):
-            raise HTTPException(status_code=400, detail="核销通道仅支持 yunlaoban 或 yunfei")
-        data["coupon_provider"] = raw or None
+    _check_coupon_channels(db, data, store)
+    to_check = _channels_to_check(store, data)
+    held = {}
+    if to_check:
+        # 改用云飞前要先确认团购，通道的改动等检查通过再生效
+        shop_id = data.get("yunfei_shop_id", store.yunfei_shop_id)
+        in_use = "yunfei" in (store.coupon_provider, store.douyin_coupon_provider)
+        fields = [*_CHANNEL_FIELDS.values(), *(["yunfei_shop_id"] if in_use else [])]
+        held = {field: data.pop(field) for field in fields if field in data}
 
     for key, value in data.items():
         if key in ("latitude", "longitude") and value is not None:
@@ -1230,11 +1464,18 @@ def update_store_admin(
             setattr(store, key, value)
 
     db.commit()
+    notice = None
+    if to_check:
+        ok, notice = _check_yunfei_switch(db, store_id, to_check, shop_id)
+        if ok:
+            for key, value in held.items():
+                setattr(store, key, value)
+            db.commit()
     db.refresh(store)
     from app.api.routes.store import invalidate_store_cache
 
     invalidate_store_cache(store.id)
-    return ResponseModel(message="已保存", data=_store_to_admin_item(store))
+    return ResponseModel(message="已保存", data={**_store_to_admin_item(store), "notice": notice})
 
 
 @router.get("/stores/{store_id}/pricing", response_model=ResponseModel)
@@ -2734,9 +2975,7 @@ def system_status_admin(_: object = Depends(get_current_admin), db: Session = De
             Reservation.status != 3,
         )
     ) or 0
-    pending_deals = db.scalar(
-        select(func.count()).where(PendingDealMapping.status == "pending")
-    ) or 0
+    pending_deals = count_pending_deals(db)
     incomplete_stores: list[dict] = []
     for store in db.scalars(select(Store).where(Store.status == 1)).all():
         summary = store_seat_summary(db, store.id)
@@ -2772,7 +3011,7 @@ def system_status_admin(_: object = Depends(get_current_admin), db: Session = De
             "key": "yunfei",
             "name": "团购核销(云飞)",
             "ok": bool((settings.yunfei_app_id or "").strip() and (settings.yunfei_app_secret or "").strip()),
-            "detail": "已填 YUNFEI_APP_ID/SECRET" if (settings.yunfei_app_id or "").strip() else "未配置（理工大可选）",
+            "detail": "已填 YUNFEI_APP_ID/SECRET" if (settings.yunfei_app_id or "").strip() else "未配置",
         },
         {
             "key": "deepseek",
@@ -2950,6 +3189,8 @@ class AdminStoreCreateRequest(BaseModel):
     cover_images: list[str] | None = None
     meituan_shop_id: str | None = None
     coupon_provider: str | None = None
+    douyin_coupon_provider: str | None = None
+    yunfei_shop_id: str | None = None
     pay_account_id: int | None = None
     benefits_isolated: int = 0
 
@@ -3074,6 +3315,10 @@ def create_store_admin(
         if not acc or acc.status != 1:
             raise HTTPException(status_code=400, detail="收款账户不存在或已停用")
 
+    channels = body.model_dump(
+        include={"meituan_shop_id", "yunfei_shop_id", *_CHANNEL_FIELDS.values()}
+    )
+    _check_coupon_channels(db, channels)
     store = Store(
         name=body.name.strip(),
         address=body.address,
@@ -3084,8 +3329,7 @@ def create_store_admin(
         wifi_name=body.wifi_name,
         wifi_password=body.wifi_password,
         cover_images=_cover_images_to_store(body.cover_images or []),
-        meituan_shop_id=body.meituan_shop_id,
-        coupon_provider=(body.coupon_provider or "").strip() or None,
+        **channels,
         pay_account_id=body.pay_account_id,
         benefits_isolated=1 if body.benefits_isolated else 0,
         seat_map_mode="image",

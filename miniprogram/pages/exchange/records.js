@@ -1,6 +1,13 @@
 const { request, formatRequestError } = require('../../utils/request')
 
-const STATUS_TEXT = { verified: '已核销', pending: '待确认', refunded: '已退款' }
+const STATUS_TEXT = {
+  verified: '已核销',
+  pending: '待确认',
+  refunded: '已退款',
+  waiting: '等店长确认',
+  failed: '未兑换',
+  expired: '未兑换',
+}
 
 Page({
   data: { records: [], loading: true, loadError: '' },
@@ -21,7 +28,7 @@ Page({
     const { force = false } = options
     const hasData = (this.data.records || []).length > 0
     this.setData({ loading: !hasData, loadError: '' })
-    return request({ url: '/exchange/records', silent: true, force })
+    return request({ url: '/exchange/records?include_waiting=1', silent: true, force })
       .then((records) => {
         const list = (records || []).map((item) => {
           let validityText = ''

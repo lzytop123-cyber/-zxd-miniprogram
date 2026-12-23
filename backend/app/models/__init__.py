@@ -174,8 +174,12 @@ class Store(Base):
     wifi_password: Mapped[str | None] = mapped_column(String(100))
     meituan_shop_id: Mapped[str | None] = mapped_column(String(100))
     meituan_auth_token: Mapped[str | None] = mapped_column(String(500))
-    # 核销通道：空/yunlaoban=云老板；yunfei=云飞（理工大等分店）
+    # 美团券核销通道：空/yunlaoban=云老板（门店 ID 用 meituan_shop_id）；yunfei=云飞（用 yunfei_shop_id）
     coupon_provider: Mapped[str | None] = mapped_column(String(20))
+    # 抖音券核销通道，与美团分开：空=原有通道（抖音官方或云老板）；yunfei=云飞
+    douyin_coupon_provider: Mapped[str | None] = mapped_column(String(20))
+    # 云飞门店 ID（opPoiId）。通道切换前就可以先填，用来同步团购列表
+    yunfei_shop_id: Mapped[str | None] = mapped_column(String(100))
     pay_account_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("pay_accounts.id"))
     benefits_isolated: Mapped[int] = mapped_column(Integer, default=0)
     seat_map_mode: Mapped[str] = mapped_column(String(20), default="legacy")
@@ -595,6 +599,10 @@ class MeituanDealMapping(Base):
     is_active: Mapped[int] = mapped_column(Integer, default=1)
     # 同一小程序用户对该 deal 成功核销上限；0=不限，1=限兑一次（新客/限购券）
     limit_per_user: Mapped[int] = mapped_column(Integer, default=0)
+    # 店长核对过权益的时间；空=旧数据（可能是早期按名称自动生成的）或标题改过，后台提示核对
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 换核销通道后同一个团购的旧 deal_id，限兑次数要合并计算
+    previous_deal_id: Mapped[str | None] = mapped_column(String(100))
 
 
 class PendingDealMapping(Base):
@@ -610,6 +618,36 @@ class PendingDealMapping(Base):
     suggested_reward_value: Mapped[int | None] = mapped_column(Integer)
     hit_count: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(20), default="pending")
+    # 每家店各一条；空=旧数据，不分门店
+    store_id: Mapped[int | None] = mapped_column(Integer)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    # 预填权益的依据：existing=现有映射；name=按名称识别；空=没有预填
+    suggestion_from: Mapped[str | None] = mapped_column(String(20))
+    previous_deal_id: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.now, onupdate=datetime.now
+    )
+
+
+class WaitingRedemption(Base):
+    """顾客已提交、等店长确认团购权益的券。券还没有核销，确认后由系统自动兑换。"""
+
+    __tablename__ = "waiting_redemptions"
+    __table_args__ = (Index("ix_waiting_redemptions_deal", "status", "platform", "deal_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    store_id: Mapped[int] = mapped_column(Integer, ForeignKey("stores.id"), nullable=False)
+    platform: Mapped[int] = mapped_column(Integer, default=1)
+    # 抖音可能是扫码链接，比数字券码长
+    coupon_code: Mapped[str] = mapped_column(String(2048), nullable=False)
+    deal_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    deal_name: Mapped[str | None] = mapped_column(String(200))
+    # waiting / done / failed / expired / replaced
+    status: Mapped[str] = mapped_column(String(20), default="waiting")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.now, onupdate=datetime.now

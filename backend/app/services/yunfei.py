@@ -1,11 +1,13 @@
-"""云飞 API（来客核销）团购验券/核销。
+"""云飞 API（来客核销）团购验券/核销、门店团购列表。
 
 文档：https://doc.yunfeiapi.com/8949219m0
-仅用于按门店配置 coupon_provider=yunfei 的门店；千峰等仍走云老板。
+团购列表：https://doc.yunfeiapi.com/9034922m0
+验券用于美团或抖音通道设为云飞的门店；团购列表只要填了云飞门店 ID 就能同步。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -19,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 _token_cache: dict[str, Any] = {"access_token": "", "expires_at": 0.0}
 
+# 云飞首次同步一家店约需 10 秒，期间可能返回空列表
+FIRST_SYNC_WAIT_SEC = 12
+_MAX_DEAL_PAGES = 20
+
 
 def yunfei_configured() -> bool:
     return bool((settings.yunfei_app_id or "").strip() and (settings.yunfei_app_secret or "").strip())
@@ -30,6 +36,10 @@ def _platform_name(platform: int) -> str:
 
 def _base() -> str:
     return (settings.yunfei_base_url or "http://wspacebot.yunfeiwork.com").rstrip("/")
+
+
+# accessToken 不存在、失效或被撤销：请求没有执行，换新的再发一次是安全的
+_TOKEN_INVALID = {"11003", "11004"}
 
 
 def _raise_biz(data: dict) -> None:
@@ -124,7 +134,6 @@ class YunfeiService:
             "payAmount": pay_amount,
             "_yunfei_prepare": data,
             "_yunfei_op_poi_id": op_poi_id,
-            "_yunfei_verify_count": verify_count,
         }
 
     @staticmethod
@@ -135,9 +144,7 @@ class YunfeiService:
         op_poi_id: str,
         platform: int,
         typ: str,
-        verify_count: int | None = None,
     ) -> dict:
-        token = await YunfeiService._get_access_token(client)
         body: dict[str, Any] = {
             "opPoiId": str(op_poi_id).strip(),
             "receiptCode": code,
@@ -145,25 +152,104 @@ class YunfeiService:
             "type": str(typ),
         }
         if typ == "2":
-            body["verifyCount"] = int(verify_count or 1)
-        resp = await client.post(
-            f"{_base()}/wspace-openapi/partner/tuangou/receipt/consume",
-            params={"access_token": token},
-            headers={"Content-Type": "application/json"},
-            json=body,
-        )
-        data = resp.json()
-        _raise_biz(data)
+            # 查券返回的 verifyCount 是同一订单里还没用的张数。每个券码只发一张卡，所以只核销一张
+            body["verifyCount"] = 1
+        data = await YunfeiService._call(client, "receipt/consume", body)
         payload = data.get("data")
         if not isinstance(payload, dict):
             raise ValueError(data.get("msg") or "云飞返回数据异常")
         return payload
 
     @staticmethod
+    async def _call(client: httpx.AsyncClient, path: str, body: dict[str, Any]) -> dict:
+        for retry in (True, False):
+            token = await YunfeiService._get_access_token(client)
+            resp = await client.post(
+                f"{_base()}/wspace-openapi/partner/tuangou/{path}",
+                params={"access_token": token},
+                headers={"Content-Type": "application/json"},
+                json=body,
+            )
+            data = resp.json()
+            if retry and str(data.get("code")) in _TOKEN_INVALID:
+                # 云飞在有效期过半后会换发新的，别处取过新的，这里缓存的就可能失效
+                if _token_cache.get("access_token") == token:
+                    _token_cache["access_token"] = ""
+                continue
+            break
+        _raise_biz(data)
+        return data
+
+    @staticmethod
+    async def store_authorization(client: httpx.AsyncClient, op_poi_id: str, platform: int) -> str:
+        """返回云飞侧的门店名；门店不存在或该平台未授权时抛出 ValueError。"""
+        data = await YunfeiService._call(
+            client, "pageQueryPoiList", {"page": 1, "limit": 10, "opPoiId": op_poi_id}
+        )
+        poi = next(
+            (p for p in data.get("data") or [] if str(p.get("opPoiId") or "").strip() == op_poi_id), None
+        )
+        if poi is None:
+            raise ValueError(f"云飞里没有找到门店 ID {op_poi_id}，请核对“来客核销”小程序里的门店 ID")
+        name = str(poi.get("name") or op_poi_id)
+        authorized = {
+            p.get("platform") for p in poi.get("authorizePlatforms") or [] if str(p.get("status")) == "1"
+        }
+        if _platform_name(platform) not in authorized:
+            label = "抖音" if int(platform) == 2 else "美团"
+            raise ValueError(f"云飞门店“{name}”的{label}还没有授权，或授权已过期")
+        return name
+
+    @staticmethod
+    def _normalize_deal(raw: dict) -> dict:
+        """团购列表里的一项。接口只有名称、价格和售卖状态，没有卡能用几天。"""
+        return {
+            "deal_id": str(raw.get("dealId") or raw.get("skuId") or "").strip(),
+            "group_id": str(raw.get("dealGroupId") or "").strip() or None,
+            "title": str(raw.get("title") or "").strip(),
+            "price": raw.get("price"),
+            # 3=售卖结束（仅美团返回）；2=代金券，不对应任何卡
+            "on_sale": str(raw.get("saleStatus") or "") != "3",
+            "is_voucher": str(raw.get("dealType") or "") == "2",
+        }
+
+    @staticmethod
+    async def _deal_pages(client: httpx.AsyncClient, op_poi_id: str, platform: int) -> list[dict]:
+        rows: dict[str, dict] = {}
+        cursor = None
+        for page in range(1, _MAX_DEAL_PAGES + 1):
+            body: dict[str, Any] = {"page": page, "opPoiId": op_poi_id, "platform": _platform_name(platform)}
+            if cursor:
+                body["cursor"] = cursor
+            data = await YunfeiService._call(client, "queryshopdeal", body)
+            before = len(rows)
+            for raw in data.get("data") or []:
+                deal = YunfeiService._normalize_deal(raw)
+                if deal["deal_id"]:
+                    rows.setdefault(deal["deal_id"], deal)
+            cursor = data.get("nextCursor")
+            # 美团按总数翻页，抖音按游标翻页；没有新数据时一律停止
+            has_more = bool(cursor) if int(platform) == 2 else len(rows) < int(data.get("count") or 0)
+            if len(rows) == before or not has_more:
+                return list(rows.values())
+        raise ValueError("云飞返回的团购太多，没有同步完整")
+
+    @staticmethod
+    async def list_deals(op_poi_id: str, platform: int) -> tuple[str, list[dict]]:
+        """返回（云飞侧门店名，团购列表）。未授权、读取失败时抛出 ValueError。"""
+        async with httpx.AsyncClient(timeout=settings.yunfei_timeout_ms / 1000.0) as client:
+            name = await YunfeiService.store_authorization(client, op_poi_id, platform)
+            rows = await YunfeiService._deal_pages(client, op_poi_id, platform)
+            if not rows:
+                await asyncio.sleep(FIRST_SYNC_WAIT_SEC)
+                rows = await YunfeiService._deal_pages(client, op_poi_id, platform)
+        return name, rows
+
+    @staticmethod
     async def prepare(platform: int, code: str, op_poi_id: str) -> dict:
         oid = (op_poi_id or "").strip()
         if not oid:
-            raise ValueError("该门店未配置云飞 opPoiId（请在门店「美团门店 ID」填写云飞门店 ID）")
+            raise ValueError("该门店未配置云飞门店 ID（opPoiId），请在后台门店资料里填写")
         timeout = settings.yunfei_timeout_ms / 1000.0
         async with httpx.AsyncClient(timeout=timeout) as client:
             raw = await YunfeiService._receipt(
@@ -182,21 +268,9 @@ class YunfeiService:
                 oid = ""
         if not oid:
             raise ValueError("云飞核销缺少门店 opPoiId，请重新验券")
-        verify_count = prepared.get("_yunfei_verify_count")
-        if verify_count is None:
-            try:
-                info = json.loads(prepared.get("ticketInfo") or "{}")
-                verify_count = info.get("verifyCount") or 1
-            except Exception:
-                verify_count = 1
         timeout = settings.yunfei_timeout_ms / 1000.0
         async with httpx.AsyncClient(timeout=timeout) as client:
             raw = await YunfeiService._receipt(
-                client,
-                code=code,
-                op_poi_id=oid,
-                platform=platform,
-                typ="2",
-                verify_count=int(verify_count or 1),
+                client, code=code, op_poi_id=oid, platform=platform, typ="2"
             )
             return json.dumps(raw, ensure_ascii=False)

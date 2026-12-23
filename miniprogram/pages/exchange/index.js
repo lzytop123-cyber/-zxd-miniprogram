@@ -252,6 +252,11 @@ Page({
       wx.vibrateShort({ type: 'medium' })
     } catch (e) {
       const rawMsg = e.detail || e.message || '兑换失败，请稍后重试'
+      // 券已登记，店长确认后自动兑换，不算失败
+      if (rawMsg.includes('店长确认')) {
+        this._showWaitingConfirm(rawMsg)
+        return
+      }
       let friendlyMsg = rawMsg
       if (rawMsg.includes('dealId') || rawMsg.includes('未配置')) {
         friendlyMsg = '该团购商品暂未完成门店配置，您的券未被核销，请联系店长处理后再试。'
@@ -263,6 +268,21 @@ Page({
     } finally {
       if (this.data.loading) this.setData({ loading: false })
     }
+  },
+
+  _showWaitingConfirm(message) {
+    invalidateCache('/exchange/records')
+    this.setData({ loading: false, code: '', errorMsg: '' })
+    wx.showModal({
+      title: '等店长确认',
+      content: message,
+      confirmText: '看记录',
+      cancelText: '知道了',
+      confirmColor: '#2D6A4F',
+      success: (res) => {
+        if (res.confirm) this.goRecords()
+      },
+    })
   },
 
   closeSuccessModal() {

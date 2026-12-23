@@ -54,6 +54,14 @@ MIGRATION_STATEMENTS = [
     "ALTER TABLE card_purchase_orders ADD COLUMN package_id INTEGER",
     "ALTER TABLE card_purchase_orders ADD COLUMN package_name VARCHAR(100)",
     "ALTER TABLE card_packages ADD COLUMN is_featured INTEGER DEFAULT 0",
+    "ALTER TABLE stores ADD COLUMN douyin_coupon_provider VARCHAR(20)",
+    "ALTER TABLE stores ADD COLUMN yunfei_shop_id VARCHAR(100)",
+    "ALTER TABLE meituan_deal_mapping ADD COLUMN confirmed_at DATETIME",
+    "ALTER TABLE meituan_deal_mapping ADD COLUMN previous_deal_id VARCHAR(100)",
+    "ALTER TABLE pending_deal_mapping ADD COLUMN store_id INTEGER",
+    "ALTER TABLE pending_deal_mapping ADD COLUMN price NUMERIC(10, 2)",
+    "ALTER TABLE pending_deal_mapping ADD COLUMN suggestion_from VARCHAR(20)",
+    "ALTER TABLE pending_deal_mapping ADD COLUMN previous_deal_id VARCHAR(100)",
 ]
 
 # 性能索引（存量库补建；已存在时忽略）
@@ -159,6 +167,17 @@ def run_schema_migrations(db: Session) -> dict:
 
         if inspector.has_table("stores"):
             try:
+                # 旧版美团和抖音共用一个通道，云飞门店 ID 存在 meituan_shop_id 里。
+                # 拆开后已在用云飞的门店两个平台都保持走云飞；原字段不清空，便于回退到旧版。
+                conn.execute(
+                    text(
+                        "UPDATE stores SET yunfei_shop_id = meituan_shop_id, douyin_coupon_provider = 'yunfei' "
+                        "WHERE coupon_provider = 'yunfei' AND (yunfei_shop_id IS NULL OR yunfei_shop_id = '')"
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"backfill yunfei_shop_id: {exc.__class__.__name__}")
+            try:
                 conn.execute(
                     text(
                         "UPDATE stores SET seat_map_mode = 'legacy' "
@@ -206,6 +225,7 @@ def run_schema_migrations(db: Session) -> dict:
             StoreCalendarDay,
             StoreSeatMap,
             SystemAnnouncement,
+            WaitingRedemption,
         )
 
         for model in (
@@ -232,6 +252,7 @@ def run_schema_migrations(db: Session) -> dict:
             NotificationRead,
             AssistantUsageDaily,
             AssistantChatLog,
+            WaitingRedemption,
         ):
             model.__table__.create(bind=engine, checkfirst=True)
             if inspector.has_table(model.__tablename__):

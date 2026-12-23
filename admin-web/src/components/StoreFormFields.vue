@@ -66,28 +66,30 @@
     <el-form-item label="WiFi 密码">
       <el-input v-model="form.wifi_password" />
     </el-form-item>
-    <el-form-item label="核销通道">
-      <el-select v-model="form.coupon_provider" clearable placeholder="默认（云老板）" style="width:100%">
-        <el-option label="云老板（默认/千峰）" value="yunlaoban" />
-        <el-option label="云飞 API（理工大）" value="yunfei" />
+    <el-form-item label="美团核销">
+      <el-select v-model="form.coupon_provider" :empty-values="[null, undefined]" style="width:100%">
+        <el-option label="云老板" value="" />
+        <el-option label="云飞" value="yunfei" />
+      </el-select>
+    </el-form-item>
+    <el-form-item label="抖音核销">
+      <el-select v-model="form.douyin_coupon_provider" :empty-values="[null, undefined]" style="width:100%">
+        <el-option label="系统默认（抖音官方或云老板）" value="" />
+        <el-option label="云飞" value="yunfei" />
       </el-select>
       <div class="field-hint">
-        千峰保持默认云老板；理工大选云飞后，美团后台核销会记在云飞绑定的那家美团店下。
+        改用云飞时会先检查这家店的团购，全部设置好发什么卡才会切换，否则继续用原来的通道。
       </div>
     </el-form-item>
-    <el-form-item :label="form.coupon_provider === 'yunfei' ? '云飞门店 ID' : '美团门店 ID'">
-      <el-input
-        v-model="form.meituan_shop_id"
-        :placeholder="form.coupon_provider === 'yunfei' ? '来客核销小程序里的 opPoiId' : '云老板 shopId，可留空用全局默认'"
-      />
+    <el-form-item label="云飞门店 ID">
+      <el-input v-model="form.yunfei_shop_id" placeholder="没有用云飞可以留空" />
       <div class="field-hint">
-        <template v-if="form.coupon_provider === 'yunfei'">
-          填写云飞侧门店 ID（opPoiId，在「来客核销」小程序门店列表可见）。必填。
-        </template>
-        <template v-else>
-          云老板 shopId；留空则用系统默认（老店/千峰）。
-        </template>
+        在“来客核销”小程序的门店列表里查看（opPoiId）。可以先填 ID，再到“团购映射”拉取并设置团购，最后切换通道。
       </div>
+    </el-form-item>
+    <el-form-item v-if="usesYunlaoban" label="云老板门店 ID">
+      <el-input v-model="form.meituan_shop_id" placeholder="留空则用系统默认门店" />
+      <div class="field-hint">云老板后台的 shopId。</div>
     </el-form-item>
     <template v-if="showFinanceFields">
       <el-form-item label="收款账户">
@@ -137,6 +139,9 @@ defineEmits<{
 
 const payAccountOptions = computed(() => props.payAccounts || [])
 const showFinanceFields = computed(() => isHqAdmin())
+const usesYunlaoban = computed(
+  () => props.form.coupon_provider !== 'yunfei' || props.form.douyin_coupon_provider !== 'yunfei',
+)
 const coordPaste = ref('')
 
 function applyCoordPaste() {

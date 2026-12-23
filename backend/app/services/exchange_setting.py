@@ -89,6 +89,20 @@ def infer_store_from_deal_name(stores: list, deal_name: str):
     return None
 
 
+def store_coupon_channel(store: Store, platform: int) -> tuple[str, str | None]:
+    """返回（核销通道, 该通道的门店 ID）。美团和抖音可以走不同通道。
+
+    云飞以外都按 yunlaoban 返回：抖音是否走抖音官方由全局配置决定，与门店无关。
+    """
+    provider = store.douyin_coupon_provider if platform == 2 else store.coupon_provider
+    if (provider or "").strip().lower() == "yunfei":
+        shop_id = (store.yunfei_shop_id or "").strip()
+        if not shop_id:
+            raise HTTPException(status_code=400, detail="该门店未配置云飞门店 ID（opPoiId），请联系店长")
+        return "yunfei", shop_id
+    return "yunlaoban", (store.meituan_shop_id or "").strip() or None
+
+
 def resolve_exchange_store_id(db: Session, store_id: int | None) -> int:
     """兑换必须落到营业门店。
 
