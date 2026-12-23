@@ -133,3 +133,19 @@ test('a 503 retry keeps the pending order visible for another attempt', async ()
     assert.deepEqual(messages, ['退款待确认'])
   } finally { axios.defaults.adapter = previousAdapter }
 })
+
+test('an unused paid order cannot be sent to WeChat for a refund', async () => {
+  const { load } = setup()
+  const previousAdapter = axios.defaults.adapter
+  const requests = []
+  axios.defaults.adapter = async config => {
+    requests.push(config.url)
+    return { config, status: 200, data: { code: 0, data: { items: [], total: 0 } } }
+  }
+  try {
+    const component = load(path.resolve(__dirname, '../src/views/Reservations.vue')).default
+    const page = component.setup({}, { expose() {} })
+    await page.retryRefund({ id: 42, order_no: 'ORDER-42', status: 3, pay_type: 'wechat', pay_status: 1, refund_state: 'unused' })
+    assert.deepEqual(requests, [])
+  } finally { axios.defaults.adapter = previousAdapter }
+})

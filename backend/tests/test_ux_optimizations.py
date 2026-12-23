@@ -216,7 +216,9 @@ def test_unlock_window_includes_late_exit_and_shows_actual_window(db_session):
     assert msg == "13:45-16:15 可开门"
 
 
-def test_extend_reservation_balance_conflict_and_insufficient(db_session):
+def test_extend_reservation_balance_conflict_and_insufficient(db_session, monkeypatch):
+    # 用例从当前时间往后续时，下午以后会先碰到打烊限制；打烊规则另有测试覆盖
+    monkeypatch.setattr("app.services.booking.validate_extension_schedule", lambda *_: None)
     store, _, seat, lock, user, other, _ = _seed_basic(db_session)
     start = datetime.now() - timedelta(minutes=30)
     end = datetime.now() + timedelta(hours=1)

@@ -254,6 +254,8 @@ def purchase_card(
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e)) from e
     order.pay_mchid = pay_account.mchid
+    # 先提交再请求微信：等微信时不能占着数据库写锁
+    db.commit()
 
     try:
         pay_params = WechatPayService.create_jsapi_order(
@@ -265,11 +267,11 @@ def purchase_card(
             pay_account=pay_account,
         )
     except Exception as e:
-        db.rollback()
         logger.exception("card wechat pay create_jsapi_order failed order_no=%s", order_no)
+        db.delete(order)
+        db.commit()
         raise HTTPException(status_code=502, detail="微信支付下单失败，请稍后重试或联系店长") from e
 
-    db.commit()
     # 前端不需要 mchid
     client_pay = {k: v for k, v in pay_params.items() if k != "mchid"}
     return ResponseModel(

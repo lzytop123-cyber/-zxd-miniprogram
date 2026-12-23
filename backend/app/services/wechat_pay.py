@@ -90,6 +90,8 @@ def _build_client(account: ResolvedPayAccount) -> WeChatPay:
         "cert_dir": cert_dir,
         "logger": logger,
         "partner_mode": False,
+        # 默认不限时；微信没有响应时，等待的请求会一直占着座位锁或数据库连接
+        "timeout": (5, 20),
     }
 
     public_key_id = (account.public_key_id or "").strip()
@@ -146,9 +148,10 @@ def _parse_notify_resource(result: dict) -> dict | None:
     if trade_state != "SUCCESS" and result.get("event_type") != "TRANSACTION.SUCCESS":
         return None
     amount = resource.get("amount") or {}
-    amount_total = amount.get("payer_total")
+    # 对账用订单金额 total；payer_total 是扣除微信代金券后的用户实付，可能更小。
+    amount_total = amount.get("total")
     if amount_total is None:
-        amount_total = amount.get("total")
+        amount_total = amount.get("payer_total")
     return {
         "out_trade_no": resource.get("out_trade_no"),
         "success_time": resource.get("success_time"),
@@ -253,9 +256,9 @@ class WechatPayService:
 
         data = json.loads(message)
         amount = data.get("amount") or {}
-        amount_total = amount.get("payer_total")
+        amount_total = amount.get("total")
         if amount_total is None:
-            amount_total = amount.get("total")
+            amount_total = amount.get("payer_total")
         return {
             "out_trade_no": data.get("out_trade_no"),
             "success_time": data.get("success_time"),
@@ -291,6 +294,18 @@ class WechatPayService:
         if last_error:
             logger.warning("wechat notify verify failed: %s", last_error)
         return None
+
+    @staticmethod
+    def refund_status(refund_no: str, pay_account: ResolvedPayAccount) -> str | None:
+        """只查询退款单状态，不提交退款；微信没有这个退款单时返回 None。"""
+        if _use_mock(pay_account):
+            return None
+        code, message = _client_for(pay_account).query_refund(refund_no)
+        if code == 200:
+            return json.loads(message).get("status")
+        if code == 404:
+            return None
+        raise RuntimeError(f"微信退款查询失败: {code}")
 
     @staticmethod
     def refund(

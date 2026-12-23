@@ -198,6 +198,12 @@
             @click="retryRefund(row)"
           >重试退款</el-button>
           <el-button
+            v-if="row.refund_state === 'pending'"
+            size="small"
+            plain
+            @click="openRefund(row)"
+          >已线下退款</el-button>
+          <el-button
             v-if="row.pay_status === 1 && row.refund_state !== 'pending'"
             size="small"
             plain
@@ -328,6 +334,12 @@
             :loading="retryingRefunds.has(row.id)"
             @click="retryRefund(row)"
           >重试退款</el-button>
+          <el-button
+            v-if="row.refund_state === 'pending'"
+            link
+            type="info"
+            @click="openRefund(row)"
+          >已线下退款</el-button>
           <el-button
             v-if="row.pay_status === 1 && row.refund_state !== 'pending'"
             link
@@ -484,9 +496,15 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="refundVisible" title="登记退款" width="420px">
+    <el-dialog v-model="refundVisible" :title="refundOffline ? '登记已线下退款' : '登记退款'" width="420px">
       <p v-if="refundRow" class="sub">{{ reservationStoreName(refundRow) }} · 订单 {{ refundRow.order_no }} · ¥{{ refundRow.final_price ?? 0 }}</p>
-      <el-input v-model="refundRemark" type="textarea" :rows="3" placeholder="退款原因/备注（人工登记，非微信自动退款）" />
+      <p v-if="refundOffline" class="sub">确认已经用转账、余额或商户平台退给用户后再登记。登记后系统不会再向微信提交这笔退款。</p>
+      <el-input
+        v-model="refundRemark"
+        type="textarea"
+        :rows="3"
+        :placeholder="refundOffline ? '退款方式和日期，如：12月20日微信转账 45 元' : '退款原因/备注（人工登记，非微信自动退款）'"
+      />
       <template #footer>
         <el-button @click="refundVisible = false">取消</el-button>
         <el-button type="primary" :loading="refundSubmitting" @click="submitRefund">确认登记</el-button>
@@ -1194,7 +1212,11 @@ async function retryRefund(row: any) {
   if (row.refund_state !== 'pending' || retryingRefunds.value.has(row.id)) return
   const storeId = filters.store_id
   try {
-    await ElMessageBox.confirm(`重试订单 ${row.order_no} 的微信退款？`, '重试退款', { type: 'warning' })
+    await ElMessageBox.confirm(
+      `向微信重新提交订单 ${row.order_no} 的退款？如果已经用转账、余额等方式退给用户，请取消，改点“已线下退款”，否则会重复退款。`,
+      '重试退款',
+      { type: 'warning' },
+    )
   } catch {
     return
   }
@@ -1220,13 +1242,22 @@ async function cancelOrder(row: any) {
   const storeId = filters.store_id
   await ElMessageBox.confirm(`「${reservationStoreName(row)}」${msg}`, '取消订单', { type: 'warning' })
   if (storeId !== filters.store_id) return
-  await http.post(`/admin/reservations/${row.id}/cancel`)
-  ElMessage.success('已取消')
+  try {
+    await http.post(`/admin/reservations/${row.id}/cancel`)
+    ElMessage.success('已取消')
+  } catch (e: any) {
+    // 微信退款处理中时订单已取消，仍需刷新列表
+    ElMessage.warning(e?.response?.data?.detail || e?.message || '取消失败')
+  }
   load()
 }
 
 async function forceCheckout(row: any) {
-  await ElMessageBox.confirm(`确定强制结束订单 ${row.order_no} 吗？`, '强制离座', { type: 'warning' })
+  await ElMessageBox.confirm(
+    `确定强制结束订单 ${row.order_no} 吗？整笔预约会立即结束，到 ${formatTime(row.end_time)} 的剩余时间作废，不退款也不退卡。`,
+    '强制离座',
+    { type: 'warning' },
+  )
   const res = await http.post(`/admin/reservations/${row.id}/force-checkout`)
   ElMessage.success(res.message || '已离座')
   load()
@@ -1376,6 +1407,7 @@ const refundVisible = ref(false)
 const refundRow = ref<any>(null)
 const refundRemark = ref('')
 const refundSubmitting = ref(false)
+const refundOffline = computed(() => refundRow.value?.refund_state === 'pending')
 
 function reservationStoreName(row: any) {
   return row.store_name || stores.value.find((store) => store.id === row.store_id)?.name || `门店 #${row.store_id}`
@@ -1394,12 +1426,15 @@ async function submitRefund() {
   }
   refundSubmitting.value = true
   try {
-    await http.post(`/admin/reservations/${refundRow.value.id}/mark-refund`, {
+    const res = await http.post(`/admin/reservations/${refundRow.value.id}/mark-refund`, {
       remark: refundRemark.value.trim(),
+      settled_offline: refundOffline.value,
     })
-    ElMessage.success('已登记退款')
+    ElMessage.success(res.message || '已登记退款')
     refundVisible.value = false
     load()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || e?.message || '登记失败')
   } finally {
     refundSubmitting.value = false
   }

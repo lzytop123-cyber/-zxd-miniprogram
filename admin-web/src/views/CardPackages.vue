@@ -595,8 +595,9 @@ async function removePackage(row: any) {
     '删除确认',
     { type: 'warning' },
   )
-  await http.delete(`/admin/card-packages/${row.id}`)
-  ElMessage.success('已删除')
+  const res: any = await http.delete(`/admin/card-packages/${row.id}`)
+  if (res.data?.deleted === false) ElMessage.warning(res.message)
+  else ElMessage.success('已删除')
   load()
 }
 

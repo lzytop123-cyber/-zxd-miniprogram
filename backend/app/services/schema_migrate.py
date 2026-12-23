@@ -107,6 +107,19 @@ def run_schema_migrations(db: Session) -> dict:
                     if "duplicate" not in msg and "already exists" not in msg:
                         errors.append(f"receipts.store_id: {exc.__class__.__name__}")
 
+        # duration_hours 原为 DECIMAL(5,2)，最大 999.99 小时，约 42 天以上的预约写不进 MySQL。
+        # SQLite 不校验精度，也不支持 MODIFY。
+        if dialect == "mysql" and inspector.has_table("reservations"):
+            hours_type = next(
+                (c["type"] for c in inspector.get_columns("reservations") if c["name"] == "duration_hours"), None
+            )
+            if hours_type is not None and (getattr(hours_type, "precision", None) or 0) < 7:
+                try:
+                    conn.execute(text("ALTER TABLE reservations MODIFY COLUMN duration_hours DECIMAL(7, 2) NULL"))
+                    applied.append("reservations.duration_hours")
+                except Exception as exc:
+                    errors.append(f"reservations.duration_hours: {exc.__class__.__name__}")
+
         backfill_hours = 0
         if inspector.has_table("period_cards"):
             try:
@@ -283,7 +296,8 @@ def run_schema_migrations(db: Session) -> dict:
         db.rollback()
         errors.append(f"backfill seats: {exc.__class__.__name__}")
 
-    # 核销时间曾用本地 now 写入，后台按 UTC+8 展示会多出约 8 小时；纠偏与 created_at 差约 8h 的旧数据
+    # 核销时间曾用本地 now 写入，后台按 UTC+8 展示会多出约 8 小时；纠偏与 created_at 差约 8h 的旧数据。
+    # 只处理 2026-09-20 以前的记录：之后写入的时间是对的，隔了约 8 小时才核销成功的券不能被改早。
     verified_tz_fix = 0
     try:
         if inspector.has_table("meituan_orders"):
@@ -292,7 +306,7 @@ def run_schema_migrations(db: Session) -> dict:
                     text(
                         "UPDATE meituan_orders "
                         "SET verified_at = datetime(verified_at, '-8 hours') "
-                        "WHERE verified_at IS NOT NULL AND created_at IS NOT NULL "
+                        "WHERE verified_at IS NOT NULL AND created_at < '2026-09-20' "
                         "AND (strftime('%s', verified_at) - strftime('%s', created_at)) "
                         "BETWEEN 25200 AND 32400"
                     )
@@ -302,7 +316,7 @@ def run_schema_migrations(db: Session) -> dict:
                     text(
                         "UPDATE meituan_orders "
                         "SET verified_at = DATE_SUB(verified_at, INTERVAL 8 HOUR) "
-                        "WHERE verified_at IS NOT NULL AND created_at IS NOT NULL "
+                        "WHERE verified_at IS NOT NULL AND created_at < '2026-09-20' "
                         "AND TIMESTAMPDIFF(SECOND, created_at, verified_at) "
                         "BETWEEN 25200 AND 32400"
                     )

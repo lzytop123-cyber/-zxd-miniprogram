@@ -1,9 +1,8 @@
-from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -11,6 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.api.routes import admin, ble, payment
 from app.models import AdminOperationLog, BillType, Reservation
+from app.services import seat_lock
+
+
+def held_lock(acquired):
+    lock = MagicMock()
+    lock.__enter__.return_value = SimpleNamespace(acquired=acquired)
+    return lock
 
 
 class PaymentSafetyTests(IsolatedAsyncioTestCase):
@@ -18,11 +24,11 @@ class PaymentSafetyTests(IsolatedAsyncioTestCase):
         self.db = Mock()
         self.order = SimpleNamespace(
             id=1, seat_id=2, status=0, pay_status=0, final_price=Decimal("10"),
-            order_no="RES_TEST", pay_mchid=None, start_time=None, end_time=None,
+            order_no="RES_TEST", pay_mchid=None, start_time=None, end_time=datetime.now() + timedelta(days=1),
         )
 
     async def test_payment_waits_for_seat_lock(self):
-        with patch.object(payment, "RedisLock", return_value=nullcontext(SimpleNamespace(acquired=False))), \
+        with patch.object(seat_lock, "RedisLock", return_value=held_lock(False)), \
              patch.object(payment, "seat_conflict_excluding", return_value=True):
             with self.assertRaises(HTTPException) as error:
                 await payment.complete_reservation_wechat_payment(self.db, self.order, paid_fen=1000)
@@ -31,7 +37,7 @@ class PaymentSafetyTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.order.pay_status, 0)
 
     async def test_unconfirmed_refund_is_not_marked_refunded(self):
-        with patch.object(payment, "RedisLock", return_value=nullcontext(SimpleNamespace(acquired=True))), \
+        with patch.object(seat_lock, "RedisLock", return_value=held_lock(True)), \
              patch.object(payment, "seat_conflict_excluding", return_value=True), \
              patch.object(payment, "resolve_account_for_mchid"), \
              patch.object(payment.WechatPayService, "refund", return_value=False):
@@ -43,7 +49,7 @@ class PaymentSafetyTests(IsolatedAsyncioTestCase):
 
     async def test_cancelled_order_retries_refund_after_seat_conflict_clears(self):
         self.order.status = 3
-        with patch.object(payment, "RedisLock", return_value=nullcontext(SimpleNamespace(acquired=True))), \
+        with patch.object(seat_lock, "RedisLock", return_value=held_lock(True)), \
              patch.object(payment, "seat_conflict_excluding", return_value=False), \
              patch.object(payment, "resolve_account_for_mchid"), \
              patch.object(payment.WechatPayService, "refund", return_value=True):

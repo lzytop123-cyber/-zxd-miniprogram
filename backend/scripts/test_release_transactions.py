@@ -1,5 +1,4 @@
 """Release regressions: real isolated database, no payment or door side effects."""
-from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -11,10 +10,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.api.routes import admin, admin_tools, payment, reservation
+from app.core import redis_client
 from app.db.session import Base
 from app.models import AdminUser, BillType, Coupon, PayType, Reservation, Seat, Store, User, Zone
 from app.schemas.reservation import ReservationCreateRequest, ReservationPayRequest
 from app.services.booking import finalize_expired_reservation
+from app.services.reservation_cancel import REFUND_PENDING
 
 
 class ReleaseTransactionTests(IsolatedAsyncioTestCase):
@@ -45,11 +46,10 @@ class ReleaseTransactionTests(IsolatedAsyncioTestCase):
         self.db.commit()
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.db.close)
+        p = patch.object(redis_client, "_redis_client", redis_client.MemoryRedis())
+        p.start()
+        self.addCleanup(p.stop)
         for target in (reservation, payment):
-            name = "_seat_lock" if target is reservation else "RedisLock"
-            p = patch.object(target, name, side_effect=lambda *a, **kw: nullcontext(SimpleNamespace(acquired=True)))
-            p.start()
-            self.addCleanup(p.stop)
             p = patch.object(target, "finalize_reservation_after_pay", new_callable=AsyncMock)
             p.start()
             self.addCleanup(p.stop)
@@ -170,9 +170,8 @@ class ReleaseTransactionTests(IsolatedAsyncioTestCase):
         order.pay_type, order.pay_status = PayType.wechat, 1
         self.db.commit()
         with patch.object(reservation.WechatPayService, "refund", side_effect=[False, True]) as refund:
-            with self.assertRaises(HTTPException) as error:
-                reservation.cancel(order.id, self.user, self.db)
-            self.assertEqual(error.exception.status_code, 503)
+            result = reservation.cancel(order.id, self.user, self.db)
+            self.assertEqual(result.data, {"refund_pending": True})
             self.db.refresh(order)
             self.assertEqual((order.status, order.pay_status, order.refunded_at), (3, 1, None))
             reservation.cancel(order.id, self.user, self.db)
@@ -195,6 +194,7 @@ class ReleaseTransactionTests(IsolatedAsyncioTestCase):
     async def test_pending_wechat_refund_cannot_be_manually_marked_complete(self):
         order = self.orders[0]
         order.status, order.pay_type, order.pay_status = 3, PayType.wechat, 1
+        order.refund_remark = REFUND_PENDING
         actor = AdminUser(username="release_admin", password_hash="unused", role="hq")
         self.db.add(actor)
         self.db.commit()

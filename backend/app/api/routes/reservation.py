@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.prod import block_mock_in_production
-from app.core.redis_client import RedisLock
+from app.core.worker_route import in_worker
 from app.db.session import get_db
 from app.models import BillType, Coupon, PayType, PeriodCard, PricingRule, Reservation, Seat, Store, User, Zone
 from app.schemas.common import ResponseModel
@@ -44,35 +44,54 @@ from app.services.booking import (
     seat_conflict_excluding,
     seat_options_for_change,
     validate_booking_start_advance,
+    validate_flat_price_span,
     validate_seat_for_booking,
 )
 from app.services.card_service import (
     consume_period_card,
+    is_period_card_active,
     refund_period_card_consume,
     validate_period_card_for_reservation,
 )
 from app.api.routes.payment import complete_reservation_wechat_payment
 from app.services.coupon_service import apply_coupon, claim_reservation_coupon
-from app.services.reservation_cancel import cancel_reservation
+from app.services.reservation_cancel import RefundPendingError, cancel_reservation
+from app.services.seat_lock import lock_seats
 from app.services.pay_account import assert_store_allows_pay_type, resolve_pay_account
+from app.services.store_schedule import apply_store_schedule, validate_store_open
 from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
 
 router = APIRouter(prefix="/reservation", tags=["预约"])
 logger = logging.getLogger(__name__)
 
-SEAT_LOCK_EXPIRE = 10
+
+def _has_active_price(db: Session, store_id: int, bill_type: BillType) -> bool:
+    return db.scalar(
+        select(PricingRule.id).where(
+            PricingRule.store_id == store_id,
+            PricingRule.bill_type == bill_type,
+            PricingRule.seat_type == "standard",
+            PricingRule.is_active == 1,
+        ).limit(1)
+    ) is not None
 
 
-def _seat_lock(seat_id: int) -> RedisLock:
-    """同一座位的预约/支付串行化锁（覆盖整个座位，避免跨时段超卖）。"""
-    return RedisLock(f"seat_lock:{seat_id}", expire=SEAT_LOCK_EXPIRE)
+def _holds_card_for(db: Session, user: User, store_id: int, bill_type: BillType) -> bool:
+    cards = db.scalars(select(PeriodCard).where(PeriodCard.user_id == user.id, PeriodCard.status == 1)).all()
+    return any(
+        card.card_type.value == bill_type.value
+        and card.store_id in (None, store_id)
+        and is_period_card_active(card)
+        for card in cards
+    )
 
 
-def _prepare_booking(db: Session, body, require_seat: bool = False):
+def _prepare_booking(db: Session, body, require_seat: bool = False, user: User | None = None):
     """统一计算预约时段、价格、座位。
 
     夜读（bill_type=night）不售单次票，仅持晚自习月卡预约：无 night 价格规则时
-    预览/下单价格为 0，支付阶段须用期限卡。
+    预览/下单价格为 0，支付阶段须用期限卡。套餐与预约定价分开配置，门店没有配置
+    对应定价时，持卡用户同样按 0 元下单并只能用期限卡支付。
     """
     rule = None
     try:
@@ -91,8 +110,11 @@ def _prepare_booking(db: Session, body, require_seat: bool = False):
     try:
         start, end = resolve_booking_window(body.bill_type, body.start_time, body.end_time, rule)
         validate_booking_start_advance(start, get_booking_start_max_advance_days(db))
+        start, end = apply_store_schedule(db, body.store_id, body.bill_type, start, end)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if end <= datetime.now():
+        raise HTTPException(status_code=400, detail="所选时段已结束，请重新选择时间")
     if body.bill_type == BillType.session:
         duration = Decimal(str((end.date() - start.date()).days + 1))
     else:
@@ -119,6 +141,12 @@ def _prepare_booking(db: Session, body, require_seat: bool = False):
     except ValueError as e:
         if body.bill_type == BillType.night:
             # 无单次夜读售价：持卡预约，金额在支付时用期限卡抵扣
+            price = Decimal("0.00")
+        elif (
+            user is not None
+            and not _has_active_price(db, body.store_id, body.bill_type)
+            and _holds_card_for(db, user, body.store_id, body.bill_type)
+        ):
             price = Decimal("0.00")
         else:
             raise HTTPException(status_code=400, detail=str(e))
@@ -291,6 +319,8 @@ def _sync_user_active_reservations(
 def _assert_seat_available_for_pay(db: Session, reservation: Reservation) -> None:
     if reservation.status == 3 or reservation.pay_status == 2:
         raise HTTPException(status_code=409, detail="预约已取消，请重新预约")
+    if reservation.end_time <= datetime.now():
+        raise HTTPException(status_code=409, detail="预约时段已结束，请重新预约")
     conflict = seat_conflict_excluding(
         db,
         reservation.seat_id,
@@ -308,7 +338,7 @@ def preview(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    start, end, duration, seat, price = _prepare_booking(db, body)
+    start, end, duration, seat, price = _prepare_booking(db, body, user=user)
     discount, final_price, _ = _resolve_coupon_price(db, user.id, body.coupon_id, price)
     return ResponseModel(
         data=ReservationPreviewResponse(
@@ -332,13 +362,12 @@ def create(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    start, end, duration, seat, price = _prepare_booking(db, body, require_seat=bool(body.seat_id))
+    start, end, duration, seat, price = _prepare_booking(
+        db, body, require_seat=bool(body.seat_id), user=user
+    )
     discount, final_price, coupon = _resolve_coupon_price(db, user.id, body.coupon_id, price)
 
-    with _seat_lock(seat.id) as lock:
-        if not lock.acquired:
-            raise HTTPException(status_code=409, detail="座位正在被预约，请重试")
-
+    with lock_seats(db, seat.id):
         # 锁内二次校验，避免与已支付订单时段冲突（防超卖）
         if seat_conflict_excluding(db, seat.id, start, end):
             raise HTTPException(status_code=409, detail="该座位时段已被预约，请重新选座")
@@ -392,7 +421,14 @@ def create(
         return ResponseModel(data=_to_item(db, reservation))
 
 
-@router.post("/pay", response_model=ResponseModel[ReservationPayResponse])
+def _assert_unpaid(reservation: Reservation, pay_type: PayType) -> None:
+    if reservation.pay_status == 1:
+        raise HTTPException(status_code=400, detail="订单已支付")
+    if reservation.pay_mchid and pay_type != PayType.wechat:
+        raise HTTPException(status_code=409, detail="订单已发起微信支付，请完成支付或取消后重新下单")
+
+
+@in_worker(router.post("/pay", response_model=ResponseModel[ReservationPayResponse]))
 async def pay(
     body: ReservationPayRequest,
     user: User = Depends(get_current_user),
@@ -405,12 +441,9 @@ async def pay(
     )
     if not reservation:
         raise HTTPException(status_code=404, detail="订单不存在")
-    if reservation.pay_status == 1:
-        raise HTTPException(status_code=400, detail="订单已支付")
+    _assert_unpaid(reservation, body.pay_type)
     if body.coupon_id is not None and body.coupon_id != reservation.coupon_id:
         raise HTTPException(status_code=400, detail="优惠券与订单不一致，请重新下单")
-    if reservation.pay_mchid and body.pay_type != PayType.wechat:
-        raise HTTPException(status_code=409, detail="订单已发起微信支付，请完成支付或取消后重新下单")
 
     _assert_seat_available_for_pay(db, reservation)
 
@@ -418,6 +451,10 @@ async def pay(
     if not store:
         raise HTTPException(status_code=404, detail="门店不存在")
     try:
+        # 时段在下单时已校验；付款前只确认门店没有临时停业或闭店
+        validate_store_open(
+            db, reservation.store_id, reservation.bill_type, reservation.start_time, reservation.end_time
+        )
         assert_store_allows_pay_type(store, body.pay_type.value)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -436,6 +473,20 @@ async def pay(
         if not has_night_price:
             raise HTTPException(status_code=400, detail="夜读请使用晚自习月卡预约支付")
 
+    if body.pay_type != PayType.period_card:
+        try:
+            validate_flat_price_span(db, reservation)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    # 门店未配置定价的 0 元订单只能由期限卡抵扣，不能当作免费订单付款
+    if (
+        body.pay_type != PayType.period_card
+        and (reservation.original_price or Decimal("0")) <= 0
+        and not _has_active_price(db, reservation.store_id, reservation.bill_type)
+    ):
+        raise HTTPException(status_code=400, detail="该预约请使用期限卡支付")
+
     if body.pay_type == PayType.period_card:
         if not body.period_card_id:
             raise HTTPException(status_code=400, detail="请选择期限卡")
@@ -453,20 +504,24 @@ async def pay(
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        with _seat_lock(reservation.seat_id) as lock:
-            if not lock.acquired:
-                raise HTTPException(status_code=409, detail="座位正在被占用，请重试")
+        with lock_seats(db, reservations=[reservation]):
+            _assert_unpaid(reservation, body.pay_type)
             _assert_seat_available_for_pay(db, reservation)
+            # 锁住卡再扣减，避免同一张卡同时付两单
+            db.refresh(card, with_for_update=True)
             # 持卡支付不消耗现金优惠券；解除订单绑定，防止取消时退回别单的券。
             reservation.coupon_id = None
-            consume_period_card(
-                db,
-                card,
-                reservation.bill_type,
-                reservation.start_time,
-                reservation.end_time,
-                reservation.store_id,
-            )
+            try:
+                consume_period_card(
+                    db,
+                    card,
+                    reservation.bill_type,
+                    reservation.start_time,
+                    reservation.end_time,
+                    reservation.store_id,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
             reservation.pay_type = PayType.period_card
             reservation.pay_status = 1
             reservation.period_card_id = card.id
@@ -480,9 +535,8 @@ async def pay(
     if body.pay_type == PayType.balance:
         if user.balance < (reservation.final_price or Decimal("0")):
             raise HTTPException(status_code=400, detail="余额不足")
-        with _seat_lock(reservation.seat_id) as lock:
-            if not lock.acquired:
-                raise HTTPException(status_code=409, detail="座位正在被占用，请重试")
+        with lock_seats(db, reservations=[reservation]):
+            _assert_unpaid(reservation, body.pay_type)
             _assert_seat_available_for_pay(db, reservation)
             _mark_pay_coupon(db, user.id, body.coupon_id, reservation)
             try:
@@ -498,6 +552,15 @@ async def pay(
         await finalize_reservation_after_pay(db, reservation)
         return ResponseModel(
             data=ReservationPayResponse(order_no=body.order_no, pay_type=PayType.balance)
+        )
+
+    if body.pay_type == PayType.wechat and (reservation.final_price or Decimal("0")) <= 0:
+        # 微信不接受 0 元订单：优惠券全额抵扣时直接完成支付并核销优惠券
+        outcome = await complete_reservation_wechat_payment(db, reservation)
+        if outcome == "conflict":
+            raise HTTPException(status_code=409, detail="座位或优惠券已不可用，请重新预约")
+        return ResponseModel(
+            data=ReservationPayResponse(order_no=body.order_no, pay_type=PayType.wechat)
         )
 
     if body.pay_type == PayType.wechat:
@@ -538,7 +601,7 @@ async def pay(
     raise HTTPException(status_code=400, detail="不支持的支付方式")
 
 
-@router.post("/{reservation_id}/confirm-pay", response_model=ResponseModel[ReservationItem])
+@in_worker(router.post("/{reservation_id}/confirm-pay", response_model=ResponseModel[ReservationItem]))
 async def confirm_pay(
     reservation_id: int,
     user: User = Depends(get_current_user),
@@ -577,7 +640,7 @@ async def confirm_pay(
     return ResponseModel(data=_to_item(db, reservation))
 
 
-@router.post("/{reservation_id}/mock-pay", response_model=ResponseModel)
+@in_worker(router.post("/{reservation_id}/mock-pay", response_model=ResponseModel))
 async def mock_pay(
     reservation_id: int,
     coupon_id: int | None = None,
@@ -701,9 +764,7 @@ def user_change_reservation_seat(
     if not reservation or reservation.user_id != user.id:
         raise HTTPException(status_code=404, detail="订单不存在")
     _assert_user_can_change_seat(reservation)
-    with _seat_lock(body.seat_id) as lock:
-        if not lock.acquired:
-            raise HTTPException(status_code=409, detail="目标座位正在被操作，请稍后重试")
+    with lock_seats(db, body.seat_id, reservations=[reservation]):
         try:
             new_seat, old_seat = change_reservation_seat(db, reservation, body.seat_id)
         except ValueError as e:
@@ -729,9 +790,7 @@ def extend_reservation(
     if body.pay_type != PayType.balance:
         raise HTTPException(status_code=400, detail="当前仅支持余额续时，请先充值后再续时")
 
-    with _seat_lock(reservation.seat_id) as lock:
-        if not lock.acquired:
-            raise HTTPException(status_code=409, detail="座位正在被操作，请稍后重试")
+    with lock_seats(db, reservations=[reservation]):
         try:
             extra_amount = extend_reservation_with_balance(db, reservation, user, body.extra_hours)
         except ValueError as e:
@@ -793,6 +852,10 @@ def checkout(
     reservation = db.get(Reservation, reservation_id)
     if not reservation or reservation.user_id != user.id:
         raise HTTPException(status_code=404, detail="订单不存在")
+    # 连点或与自动离座同时发生时，只计一次学习时长和积分
+    db.commit()
+    db.refresh(reservation, with_for_update=True)
+    db.refresh(user, with_for_update=True)
     if reservation.pay_status != 1:
         raise HTTPException(status_code=400, detail="订单未支付")
     if reservation.status != 1:
@@ -813,4 +876,9 @@ def cancel(
     reservation = db.get(Reservation, reservation_id)
     if not reservation or reservation.user_id != user.id:
         raise HTTPException(status_code=404, detail="订单不存在")
-    return ResponseModel(message=cancel_reservation(db, reservation, user, "用户取消预约"))
+    try:
+        message = cancel_reservation(db, reservation, user, "用户取消预约")
+    except RefundPendingError as exc:
+        # 预约已取消、退款已提交或等待系统自动重试，对用户而言取消是成功的
+        return ResponseModel(message=str(exc.detail), data={"refund_pending": True})
+    return ResponseModel(message=message, data={"refund_pending": False})

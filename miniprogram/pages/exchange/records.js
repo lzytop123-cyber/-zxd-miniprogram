@@ -1,5 +1,7 @@
 const { request, formatRequestError } = require('../../utils/request')
 
+const STATUS_TEXT = { verified: '已核销', pending: '待确认', refunded: '已退款' }
+
 Page({
   data: { records: [], loading: true, loadError: '' },
 
@@ -30,7 +32,7 @@ Page({
           } else if (item.end_date) {
             validityText = `卡面效期至 ${item.end_date}`
           }
-          return { ...item, validityText }
+          return { ...item, validityText, statusText: STATUS_TEXT[item.status] || item.status }
         })
         this.setData({ records: list, loading: false, loadError: '' })
       })

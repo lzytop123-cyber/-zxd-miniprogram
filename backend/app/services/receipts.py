@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import String, and_, cast, func, literal, or_, select
+from sqlalchemy import String, and_, func, literal, or_, select, type_coerce
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import ColumnElement
@@ -11,8 +11,17 @@ from app.models import CardPurchaseOrder, MeituanOrder, PayType, RechargeOrder, 
 from app.models.receipts import Receipt, ReceiptRefund
 
 
+def prefixed_key(prefix: str, value_col):
+    """拼出与 receipts.source_key 比较的键。
+
+    不能用 CAST(... AS CHAR)：它在 MySQL 里带连接的排序规则，和列的排序规则不同时会报
+    “Illegal mix of collations”。直接拼接时结果跟随被比较的列。
+    """
+    return literal(prefix) + type_coerce(value_col, String)
+
+
 def _prefixed_keys(prefix: str, value_col, store_col, store_id: int):
-    return select(literal(prefix) + cast(value_col, String)).where(store_col == store_id)
+    return select(prefixed_key(prefix, value_col)).where(store_col == store_id)
 
 CHANNELS = {"meituan": "美团", "douyin": "抖音", "wechat_pay": "小程序微信支付", "wechat_transfer": "微信转账"}
 BEIJING = timezone(timedelta(hours=8))
@@ -109,6 +118,8 @@ def totals(
 
 def sync_wechat(db: Session) -> int:
     """显式同步：只导入成功现金支付，唯一来源键保证重试/并发不重复。"""
+    from app.services.booking import extension_charges
+
     added = 0
     for model, prefix, label in (
         (Reservation, "reservation:", "预约支付"),
@@ -134,9 +145,15 @@ def sync_wechat(db: Session) -> int:
                 if existing.store_id is None and order_store:
                     existing.store_id = order_store
                 continue
+            amount = order.final_price if model is Reservation else order.amount
+            if model is Reservation:
+                # 续时用余额支付，不属于微信收款
+                amount -= extension_charges(db, order)[0]
+                if amount <= 0:
+                    continue
             row = Receipt(
                 source_key=prefix + order.order_no, channel="wechat_pay",
-                amount=order.final_price if model is Reservation else order.amount,
+                amount=amount,
                 received_on=fallback.date() if fallback else None,
                 customer=nickname or f"用户 {order.user_id}", reference=order.order_no,
                 remark=label, source_refunded=order.pay_status == 2,

@@ -18,6 +18,7 @@ from app.models import (
     Store,
 )
 from app.services.admin_audit import log_admin_action
+from app.services.seat_lock import lock_seats
 
 MONTHLY_LEAVE_LIMIT = 3
 MONTHLY_LEAVE_BILL_TYPES = {BillType.monthly, BillType.night_monthly}
@@ -260,6 +261,20 @@ def create_monthly_leave(
     reason: str | None = None,
 ) -> dict:
     """办理月卡请假：记录停卡区间 + 顺延原订单结束时间 + 冲突时换座。"""
+    seat_ids = [target_seat_id] if target_seat_id else []
+    with lock_seats(db, *seat_ids, reservations=[reservation]):
+        return _create_monthly_leave(db, reservation, start_date, end_date, admin, target_seat_id, reason)
+
+
+def _create_monthly_leave(
+    db: Session,
+    reservation: Reservation,
+    start_date: date,
+    end_date: date,
+    admin: AdminUser,
+    target_seat_id: int | None,
+    reason: str | None,
+) -> dict:
     from app.services.business import find_seat_conflict
 
     days, prev_end_time, new_end_time = _validate_leave_request(db, reservation, start_date, end_date)
@@ -346,14 +361,24 @@ def cancel_or_resume_monthly_leave(
     admin: AdminUser,
 ) -> dict:
     """取消未开始的请假（退回次数与顺延天数），或提前恢复进行中的请假。"""
+    reservation = db.get(Reservation, leave.reservation_id)
+    if not reservation:
+        raise HTTPException(status_code=404, detail="关联预约订单不存在")
+    with lock_seats(db, reservations=[reservation]):
+        db.refresh(leave)
+        return _cancel_or_resume_monthly_leave(db, reservation, leave, admin)
+
+
+def _cancel_or_resume_monthly_leave(
+    db: Session,
+    reservation: Reservation,
+    leave: ReservationLeave,
+    admin: AdminUser,
+) -> dict:
     from app.services.business import find_seat_conflict
 
     if leave.status != "active":
         raise HTTPException(status_code=400, detail="该请假记录已取消")
-
-    reservation = db.get(Reservation, leave.reservation_id)
-    if not reservation:
-        raise HTTPException(status_code=404, detail="关联预约订单不存在")
 
     today = datetime.now().date()
     if today > leave.end_date:

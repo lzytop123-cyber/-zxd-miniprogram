@@ -13,6 +13,7 @@ from app.db.session import get_db
 from app.models import BleBatteryAlert, BleKey, BleLock, DoorLog, OpenType, Reservation, User
 from app.schemas.common import PageResult, ResponseModel
 from app.core.config import settings
+from app.core.worker_route import in_worker
 from app.services.business import TTLockService
 from app.services.booking import auto_checkin_reservation, reservation_unlock_allowed, reservation_unlock_message
 
@@ -133,7 +134,7 @@ def get_ble_key(
     )
 
 
-@router.post("/ble/unlock/{reservation_id}", response_model=ResponseModel)
+@in_worker(router.post("/ble/unlock/{reservation_id}", response_model=ResponseModel))
 async def remote_unlock_door(
     reservation_id: int,
     user: User = Depends(get_current_user),
@@ -446,7 +447,7 @@ def read_lock_alert(
     return ResponseModel(message="已标记已读")
 
 
-@router.post("/admin/locks/{lock_id}/refresh-battery", response_model=ResponseModel)
+@in_worker(router.post("/admin/locks/{lock_id}/refresh-battery", response_model=ResponseModel))
 async def refresh_battery(
     lock_id: int,
     admin=Depends(get_current_admin),
@@ -477,7 +478,7 @@ async def refresh_battery(
     return ResponseModel(data={"battery_level": lock.battery_level})
 
 
-@router.post("/admin/locks/{lock_id}/remote-unlock", response_model=ResponseModel)
+@in_worker(router.post("/admin/locks/{lock_id}/remote-unlock", response_model=ResponseModel))
 async def admin_unlock_lock(
     lock_id: int,
     admin=Depends(get_current_admin),
@@ -535,7 +536,7 @@ async def admin_unlock_lock(
         "remote_unlock_lock",
         target_type="ble_lock",
         target_id=lock.id,
-        detail={"lock_name": lock.lock_name, "store_id": lock.store_id},
+        detail=f"{lock.lock_name or '门锁'} store={lock.store_id}",
     )
     db.commit()
     return ResponseModel(message=f"{lock.lock_name or '门锁'} 已远程开门", data={"result": result, "lock_name": lock.lock_name})

@@ -2,13 +2,13 @@
 import json
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import String, cast, literal, select, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import CardSource, MeituanOrder, MeituanOrderStatus, PeriodCard, User
 from app.models.receipts import Receipt
-from app.services.receipts import money, today
+from app.services.receipts import money, prefixed_key, today
 
 ELIGIBLE = [MeituanOrderStatus.verified, MeituanOrderStatus.refunded]
 
@@ -86,7 +86,7 @@ def paid_amount(raw: dict) -> tuple[Decimal | None, str]:
 
 
 def candidates(db: Session) -> list[dict]:
-    key = literal("platform:") + cast(MeituanOrder.id, String)
+    key = prefixed_key("platform:", MeituanOrder.id)
     rows = db.execute(
         select(MeituanOrder, User.nickname)
         .outerjoin(User, User.id == MeituanOrder.user_id)
@@ -139,7 +139,7 @@ def candidates(db: Session) -> list[dict]:
 
 def sync_platforms(db: Session) -> int:
     # Refund status is a review hint, never proof of money returned.
-    refunded_keys = select(literal("platform:") + cast(MeituanOrder.id, String)).where(MeituanOrder.status == MeituanOrderStatus.refunded)
+    refunded_keys = select(prefixed_key("platform:", MeituanOrder.id)).where(MeituanOrder.status == MeituanOrderStatus.refunded)
     db.execute(update(Receipt).where(Receipt.source_key.in_(refunded_keys), Receipt.source_refunded == False).values(source_refunded=True))
     added = 0
     for item in candidates(db):

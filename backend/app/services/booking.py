@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -31,6 +32,7 @@ from app.services.store_hours import (
     store_range_bounds,
     validate_store_time_range,
 )
+from app.services.store_schedule import validate_extension_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +166,36 @@ def resolve_booking_window(
     return start_time, start_time + timedelta(hours=2)
 
 
+# 一口价套餐的默认天数；门店定价规则配置了 valid_days 时以规则为准
+FLAT_PRICE_DEFAULT_DAYS = {
+    BillType.weekly: 7,
+    BillType.monthly: 30,
+    BillType.quarterly: 90,
+    BillType.night: 30,
+}
+
+
+def validate_flat_price_span(db: Session, reservation: Reservation) -> None:
+    """按一口价付款的预约不得超过套餐天数（期限卡支付另按卡面天数校验）。"""
+    default_days = FLAT_PRICE_DEFAULT_DAYS.get(reservation.bill_type)
+    if default_days is None:
+        return
+    valid_days = db.scalar(
+        select(PricingRule.valid_days).where(
+            PricingRule.store_id == reservation.store_id,
+            PricingRule.bill_type == reservation.bill_type,
+            PricingRule.seat_type == "standard",
+            PricingRule.is_active == 1,
+        )
+    )
+    limit = valid_days or default_days
+    # 结束于次日 00:00 的夜读只算当天
+    last_day = (reservation.end_time - timedelta(microseconds=1)).date()
+    days = (last_day - reservation.start_time.date()).days + 1
+    if days > limit:
+        raise ValueError(f"该套餐最多预约连续 {limit} 天，请调整结束日期")
+
+
 def validate_seat_for_booking(db: Session, seat: Seat | None, store_id: int, start: datetime, end: datetime) -> Seat:
     from app.models import Store
     from app.services.store_seat_maps import SeatMapError, assert_seat_bookable
@@ -254,7 +286,7 @@ def _occupant_brief(db: Session, row: Reservation) -> dict:
 
 
 def can_swap_reservations(
-    db: Session, left: Reservation, right: Reservation, *, force: bool = False
+    db: Session, left: Reservation, right: Reservation
 ) -> bool:
     try:
         _assert_reservation_can_change_seat(left)
@@ -263,8 +295,6 @@ def can_swap_reservations(
         return False
     if left.id == right.id or left.store_id != right.store_id or left.seat_id == right.seat_id:
         return False
-    if force:
-        return True
     if seat_conflict_excluding(db, right.seat_id, left.start_time, left.end_time, right.id):
         return False
     if seat_conflict_excluding(db, left.seat_id, right.start_time, right.end_time, left.id):
@@ -276,9 +306,8 @@ def swap_reservation_seats(
     db: Session,
     reservation_a: Reservation,
     reservation_b: Reservation,
-    *,
-    force: bool = False,
 ) -> tuple[Seat, Seat]:
+    """对调两单的座位。任何一方的时段在对方座位上还有第三个人时拒绝。"""
     _assert_reservation_can_change_seat(reservation_a)
     _assert_reservation_can_change_seat(reservation_b)
     if reservation_a.id == reservation_b.id:
@@ -292,11 +321,10 @@ def swap_reservation_seats(
     seat_b = db.get(Seat, reservation_b.seat_id)
     if not seat_a or not seat_b:
         raise ValueError("座位不存在")
-    if not force:
-        if seat_conflict_excluding(db, seat_b.id, reservation_a.start_time, reservation_a.end_time, reservation_b.id):
-            raise ValueError(f"座位 {seat_b.seat_code} 在本单时段还有其他人")
-        if seat_conflict_excluding(db, seat_a.id, reservation_b.start_time, reservation_b.end_time, reservation_a.id):
-            raise ValueError(f"座位 {seat_a.seat_code} 在对方时段还有其他人")
+    if seat_conflict_excluding(db, seat_b.id, reservation_a.start_time, reservation_a.end_time, reservation_b.id):
+        raise ValueError(f"座位 {seat_b.seat_code} 在本单时段还有其他人，无法对调")
+    if seat_conflict_excluding(db, seat_a.id, reservation_b.start_time, reservation_b.end_time, reservation_a.id):
+        raise ValueError(f"座位 {seat_a.seat_code} 在对方时段还有其他人，无法对调")
 
     reservation_a.seat_id, reservation_b.seat_id = seat_b.id, seat_a.id
     return seat_a, seat_b
@@ -392,7 +420,7 @@ def seat_options_for_change(db: Session, reservation: Reservation, *, for_admin:
             if for_admin:
                 occupant = _occupant_brief(db, conflict)
                 base["occupied_by"] = occupant
-                base["can_swap"] = can_swap_reservations(db, reservation, conflict, force=True)
+                base["can_swap"] = can_swap_reservations(db, reservation, conflict)
                 base["reason"] = occupant["label"]
             else:
                 base["reason"] = "时段冲突"
@@ -517,7 +545,11 @@ def add_wallet_log(
 
 def fulfill_recharge_order(db: Session, order, *, success_time: str | None = None) -> bool:
     """履约充值订单：余额入账并记流水。幂等——已支付订单不会重复入账。"""
-    if order is None or order.pay_status == 1:
+    if order is None:
+        return False
+    # 微信回调与客户端主动确认可能同时到达：锁定订单并重读后再判断是否已入账。
+    db.refresh(order, with_for_update=True)
+    if order.pay_status == 1:
         return False
     user = db.get(User, order.user_id)
     if not user:
@@ -625,17 +657,21 @@ def finalize_expired_reservation(
 ) -> bool:
     """预约时段结束后自动完结（未入座视为取消，已入座视为完成）。"""
     now = now or datetime.now()
-    db.refresh(reservation, with_for_update=True)
-    if reservation.status not in (0, 1):
+    # 先判断再加锁：打开订单列表会逐单检查，大多数订单不用改，不该去排队等锁
+    if reservation.status not in (0, 1) or reservation.end_time > now:
         return False
-    if reservation.end_time > now:
+    db.refresh(reservation, with_for_update=True)
+    if reservation.status not in (0, 1) or reservation.end_time > now:
         return False
     if reservation.status == 1:
         reservation.status = 2
         reservation.actual_end_time = reservation.end_time
         user = db.get(User, reservation.user_id)
         if user:
+            db.refresh(user, with_for_update=True)
             record_study_on_checkout(db, reservation, user)
+        # 先提交再发通知：等微信时不能占着数据库写锁
+        db.commit()
         try:
             from app.services.subscribe_notify import send_checkout_notify
 
@@ -804,7 +840,13 @@ def reservation_status_display(
         if reservation.pay_status == 2:
             return "已退款", None
         if reservation.pay_status == 0 and reservation.paid_at:
-            return "退款待确认", reservation.refund_remark
+            return "退款处理中", "款项将原路退回，到账时间以微信通知为准"
+        if (
+            reservation.pay_status == 1
+            and reservation.pay_type == PayType.wechat
+            and reservation.refund_remark
+        ):
+            return "退款处理中", "款项将原路退回，到账时间以微信通知为准"
         return "已取消", None
     if reservation.pay_status != 1:
         return "待支付", "请完成支付后使用"
@@ -826,6 +868,28 @@ def reservation_status_display(
     if now <= reservation.end_time:
         return "已预约", "到达时段后自动开始，到店开门即可"
     return "已结束", "预约时段已结束"
+
+
+EXTEND_REMARK_PREFIX = "预约续时"
+
+
+def extension_charges(db: Session, reservation: Reservation) -> tuple[Decimal, int]:
+    """该订单用余额续时的累计 (金额, 小时数)，取自钱包流水，历史订单同样适用。"""
+    rows = db.execute(
+        select(WalletLog.amount, WalletLog.remark).where(
+            WalletLog.user_id == reservation.user_id,
+            WalletLog.ref_order == reservation.order_no,
+            WalletLog.type == "consume",
+            WalletLog.remark.like(f"{EXTEND_REMARK_PREFIX}%"),
+        )
+    ).all()
+    amount = sum((row.amount or Decimal("0") for row in rows), Decimal("0"))
+    hours = 0
+    for row in rows:
+        matched = re.match(rf"{EXTEND_REMARK_PREFIX}(\d+)小时", row.remark or "")
+        if matched:
+            hours += int(matched.group(1))
+    return amount, hours
 
 
 def calc_extend_price(
@@ -871,6 +935,8 @@ def extend_reservation_with_balance(
     from app.core.redis_client import cache_delete
     from app.models import BleKey
 
+    # 与取消、重复续时互斥，防止给已取消的订单扣款
+    db.refresh(reservation, with_for_update=True)
     now = datetime.now()
     if reservation.pay_status != 1:
         raise ValueError("仅已付款订单可续时")
@@ -880,6 +946,7 @@ def extend_reservation_with_balance(
         raise ValueError("预约已结束，不可续时")
 
     new_end_time = reservation.end_time + timedelta(hours=extra_hours)
+    validate_extension_schedule(db, reservation, new_end_time)
     conflict = seat_conflict_excluding(
         db,
         reservation.seat_id,
@@ -900,7 +967,7 @@ def extend_reservation_with_balance(
                 user,
                 "consume",
                 extra_amount,
-                f"预约续时{extra_hours}小时-{reservation.order_no}",
+                f"{EXTEND_REMARK_PREFIX}{extra_hours}小时-{reservation.order_no}",
                 reservation.order_no,
             )
         except ValueError as exc:

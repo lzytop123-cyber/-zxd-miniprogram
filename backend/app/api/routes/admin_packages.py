@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -308,6 +308,30 @@ def delete_card_package(
         raise HTTPException(status_code=404, detail="套餐不存在")
     assert_store_access(admin, pkg.store_id)
 
+    # 微信预支付单两小时内仍可付款，回调还可能延迟；此时删除会导致付款后发不了卡
+    pending = db.scalar(
+        select(CardPurchaseOrder.id).where(
+            CardPurchaseOrder.package_id == package_id,
+            CardPurchaseOrder.pay_status == 0,
+            CardPurchaseOrder.created_at >= datetime.now() - timedelta(hours=24),
+        ).limit(1)
+    )
+    if pending is not None:
+        pkg.is_active = 0
+        log_admin_action(
+            db,
+            admin,
+            "deactivate_card_package",
+            target_type="card_package",
+            target_id=pkg.id,
+            detail=f"store={pkg.store_id}, name={pkg.name}, 有未完成购卡单暂不删除",
+        )
+        db.commit()
+        return ResponseModel(
+            message="套餐已下架。24 小时内有用户下单但未完成付款，请过后再删除",
+            data={"deleted": False},
+        )
+
     # 保留历史订单的 package_name 快照，解除外键后再删商品
     db.execute(
         update(CardPurchaseOrder)
@@ -324,7 +348,7 @@ def delete_card_package(
     )
     db.delete(pkg)
     db.commit()
-    return ResponseModel(message="已删除套餐")
+    return ResponseModel(message="已删除套餐", data={"deleted": True})
 
 
 @router.post("/stores/{store_id}/card-packages/import-templates", response_model=ResponseModel)
