@@ -265,12 +265,15 @@ async def admin_remote_unlock(db: Session, reservation: Reservation) -> dict:
 
 
 def admin_force_checkout(db: Session, reservation: Reservation) -> None:
+    db.commit()
+    db.refresh(reservation, with_for_update=True)
     if reservation.status not in (0, 1):
         raise ValueError("当前订单状态不可强制离座")
     reservation.status = 2
     reservation.actual_end_time = datetime.now()
     user = db.get(User, reservation.user_id)
     if user:
+        db.refresh(user, with_for_update=True)
         record_study_on_checkout(db, reservation, user)
 
 

@@ -45,6 +45,7 @@ def adjust_points(
 ) -> PointLog:
     if delta == 0:
         raise ValueError("调整积分不能为0")
+    db.refresh(user, with_for_update=True)
     new_total = (user.total_points or 0) + delta
     if new_total < 0:
         raise ValueError("积分不足，无法扣减")
@@ -64,12 +65,13 @@ def apply_invite_code(db: Session, user: User, invite_code: str) -> dict:
     if not code:
         raise ValueError("请输入邀请码")
     ensure_invite_code(db, user)
+    db.refresh(user, with_for_update=True)
     if user.invited_by:
         raise ValueError("您已使用过邀请码")
     if code == user.invite_code:
         raise ValueError("不能填写自己的邀请码")
 
-    inviter = db.scalar(select(User).where(User.invite_code == code))
+    inviter = db.scalar(select(User).where(User.invite_code == code).with_for_update())
     if not inviter:
         raise ValueError("邀请码无效")
 

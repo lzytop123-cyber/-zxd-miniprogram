@@ -657,17 +657,21 @@ def finalize_expired_reservation(
 ) -> bool:
     """预约时段结束后自动完结（未入座视为取消，已入座视为完成）。"""
     now = now or datetime.now()
-    db.refresh(reservation, with_for_update=True)
-    if reservation.status not in (0, 1):
+    # 先判断再加锁：打开订单列表会逐单检查，大多数订单不用改，不该去排队等锁
+    if reservation.status not in (0, 1) or reservation.end_time > now:
         return False
-    if reservation.end_time > now:
+    db.refresh(reservation, with_for_update=True)
+    if reservation.status not in (0, 1) or reservation.end_time > now:
         return False
     if reservation.status == 1:
         reservation.status = 2
         reservation.actual_end_time = reservation.end_time
         user = db.get(User, reservation.user_id)
         if user:
+            db.refresh(user, with_for_update=True)
             record_study_on_checkout(db, reservation, user)
+        # 先提交再发通知：等微信时不能占着数据库写锁
+        db.commit()
         try:
             from app.services.subscribe_notify import send_checkout_notify
 

@@ -15,16 +15,17 @@ class MemoryRedis:
             return None
         value, expire_at = item
         if expire_at and time.time() > expire_at:
-            del self._store[key]
+            self._store.pop(key, None)
             return None
         return value
 
     def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
-        if nx and self.get(key) is not None:
-            return False
-        expire_at = time.time() + ex if ex else None
-        self._store[key] = (value, expire_at)
-        return True
+        with self._lock:
+            if nx and self.get(key) is not None:
+                return False
+            expire_at = time.time() + ex if ex else None
+            self._store[key] = (value, expire_at)
+            return True
 
     def setex(self, key: str, seconds: int, value: str):
         self._store[key] = (value, time.time() + seconds)

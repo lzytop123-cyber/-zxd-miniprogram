@@ -90,6 +90,8 @@ def _build_client(account: ResolvedPayAccount) -> WeChatPay:
         "cert_dir": cert_dir,
         "logger": logger,
         "partner_mode": False,
+        # 默认不限时；微信没有响应时，等待的请求会一直占着座位锁或数据库连接
+        "timeout": (5, 20),
     }
 
     public_key_id = (account.public_key_id or "").strip()
