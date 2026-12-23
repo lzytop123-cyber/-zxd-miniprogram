@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from fastapi import BackgroundTasks, HTTPException
-from sqlalchemy import create_engine, func, inspect, select, text
+from sqlalchemy import create_engine, event, func, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.routes import admin, exchange
 from app.core import redis_client
-from app.db.session import Base
+from app.db.session import Base, take_sqlite_write_lock
 from app.models import (
     AdminUser, MeituanDealMapping, MeituanOrder, MeituanOrderStatus, PendingDealMapping, PeriodCard,
     RewardType, Store, User, WaitingRedemption,
@@ -670,3 +670,47 @@ def test_deal_settings_are_saved_one_at_a_time(db):
             _resolve(db, pending, reward_type="month_pass", reward_value=30)
     assert done.value.status_code == 404
     assert db.scalar(select(func.count(MeituanDealMapping.id))) == 1
+
+
+# ---- 线上的 SQLite 文件库：请求团购平台时不能占着写锁 ----
+
+def test_nobody_waits_while_a_platform_is_slow(db, tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'live.db'}", connect_args={"check_same_thread": False, "timeout": 0})
+    event.listen(engine, "before_execute", take_sqlite_write_lock)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(waiting_redemption, "SessionLocal", Session)
+    monkeypatch.setattr(deal_sync, "SessionLocal", Session)
+    checked = []
+
+    def write(step):
+        with Session() as other:
+            other.get(Store, 1).address = f"{step}{len(checked)}"
+            other.commit()
+        checked.append(step)
+
+    with Session() as live:
+        live.add_all([
+            Store(id=1, name="知行岛自习室（东街店）", status=1, meituan_shop_id="111", yunfei_shop_id="222"),
+            User(id=1, openid="live"), AdminUser(id=1, username="hq", password_hash="x", role="hq", status=1),
+        ])
+        live.commit()
+        prepared = {"ticketInfo": "t", "ticketName": "月卡", "ticketData": {"dealId": "D1"}}
+
+        async def list_deals(*_):
+            write("list")
+            return "云飞东街店", [_deal("D1", "月卡")]
+
+        with patch.object(YunfeiService, "list_deals", list_deals), Platform(
+            prepare=lambda *a, **k: (write("prepare"), (prepared, None))[1],
+            consume=lambda *a, **k: (write("consume"), "true")[1],
+        ) as p:
+            assert p.redeem(live)[0] == 400
+            deal_sync.sync_all_deals()
+            _resolve(live, _pending(live)["D1"], reward_type="month_pass", reward_value=30)
+            assert p.redeem(live, code="100000000002")[0] == 200
+            body = admin.AdminStoreUpdateRequest(coupon_provider="yunfei")
+            assert admin.update_store_admin(1, body, _hq(live), live).data["coupon_provider"] == "yunfei"
+        assert live.scalar(select(func.count(PeriodCard.id))) == 2
+    engine.dispose()
+    assert checked == ["prepare", "list", "prepare", "consume", "prepare", "consume", "list"]

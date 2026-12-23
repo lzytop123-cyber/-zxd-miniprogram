@@ -13,7 +13,7 @@
     venv/bin/python -B - --store 1 --shop 21920 < /tmp/check_yunfei_store.py
     venv/bin/python -B - --store 1 --shop 21920 --code 券码 < /tmp/check_yunfei_store.py
 
-不带 --shop 时用后台已保存的云飞门店 ID。输出不含密钥、完整券码和顾客信息。
+部署新版以后，把最后的路径换成 scripts/check_yunfei_store.py。不带 --shop 时用后台已保存的云飞门店 ID。输出不含密钥、完整券码和顾客信息。
 """
 import argparse
 import json
