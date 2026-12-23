@@ -1,5 +1,4 @@
 """Release regressions: real isolated database, no payment or door side effects."""
-from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -11,6 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.api.routes import admin, admin_tools, payment, reservation
+from app.core import redis_client
 from app.db.session import Base
 from app.models import AdminUser, BillType, Coupon, PayType, Reservation, Seat, Store, User, Zone
 from app.schemas.reservation import ReservationCreateRequest, ReservationPayRequest
@@ -45,11 +45,10 @@ class ReleaseTransactionTests(IsolatedAsyncioTestCase):
         self.db.commit()
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.db.close)
+        p = patch.object(redis_client, "_redis_client", redis_client.MemoryRedis())
+        p.start()
+        self.addCleanup(p.stop)
         for target in (reservation, payment):
-            name = "_seat_lock" if target is reservation else "RedisLock"
-            p = patch.object(target, name, side_effect=lambda *a, **kw: nullcontext(SimpleNamespace(acquired=True)))
-            p.start()
-            self.addCleanup(p.stop)
             p = patch.object(target, "finalize_reservation_after_pay", new_callable=AsyncMock)
             p.start()
             self.addCleanup(p.stop)

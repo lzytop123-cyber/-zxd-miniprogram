@@ -91,16 +91,21 @@ def cache_delete(key: str) -> None:
 
 
 class RedisLock:
-    def __init__(self, key: str, expire: int = 5):
+    def __init__(self, key: str, expire: int = 5, wait: float = 0):
         self.key = key
         self.expire = expire
+        # 锁被占用时最多等待的秒数；会阻塞当前线程，不要在事件循环里使用
+        self.wait = wait
         self.acquired = False
 
     def __enter__(self):
         client = get_redis()
-        if hasattr(client, "set"):
+        deadline = time.monotonic() + self.wait
+        while True:
             self.acquired = bool(client.set(self.key, "1", nx=True, ex=self.expire))
-        return self
+            if self.acquired or time.monotonic() >= deadline:
+                return self
+            time.sleep(0.02)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self.acquired:

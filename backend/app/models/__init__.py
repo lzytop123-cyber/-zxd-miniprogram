@@ -281,7 +281,8 @@ class Reservation(Base):
     start_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     end_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     actual_end_time: Mapped[datetime | None] = mapped_column(DateTime)
-    duration_hours: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    # 季卡 90 天约 2152 小时，两位小数需要 7 位精度
+    duration_hours: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     original_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     discount_price: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"))
     final_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))

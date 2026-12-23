@@ -12,7 +12,14 @@ from app.db.session import SessionLocal
 from app.models import BleBatteryAlert, BleLock, PayType, Reservation, User
 from app.services.booking import auto_checkin_due_batch, finalize_expired_reservation
 from app.services.coupon_service import refund_coupon_for_reservation
-from app.services.reservation_cancel import REFUND_PENDING, RefundPendingError, cancel_reservation
+from app.services.reservation_cancel import (
+    LEGACY_REFUND_PENDING,
+    REFUND_PENDING,
+    RefundPendingError,
+    cancel_refund_no,
+    cancel_reservation,
+    refund_account,
+)
 from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
 
 logger = logging.getLogger(__name__)
@@ -99,14 +106,17 @@ def cancel_unpaid_orders():
 
 
 def settle_pending_refunds():
-    """核对已取消但微信尚未确认的退款；同一退款单号重复提交不会重复退款。"""
+    """核对已取消但微信尚未确认的退款；同一退款单号重复提交不会重复退款。
+
+    自动核对上线前留下的退款只查询、不提交：店里可能已经另外补偿过用户，须由管理员确认。
+    """
     db = SessionLocal()
     try:
         ids = db.scalars(
             select(Reservation.id).where(
                 Reservation.status == 3,
                 Reservation.pay_type == PayType.wechat,
-                Reservation.refund_remark == REFUND_PENDING,
+                Reservation.refund_remark.in_([REFUND_PENDING, LEGACY_REFUND_PENDING]),
                 or_(
                     Reservation.pay_status == 1,
                     and_(Reservation.pay_status == 0, Reservation.paid_at.is_not(None)),
@@ -124,7 +134,14 @@ def settle_pending_refunds():
                 r = db.get(Reservation, order_id)
                 if r is None:
                     continue
-                cancel_reservation(db, r, db.get(User, r.user_id), "预约取消退款")
+                legacy = r.refund_remark == LEGACY_REFUND_PENDING
+                if legacy and WechatPayService.refund_status(
+                    cancel_refund_no(r), refund_account(db, r)
+                ) != "SUCCESS":
+                    raise RefundPendingError()
+                cancel_reservation(
+                    db, r, db.get(User, r.user_id), "预约取消退款", confirmed_by_admin=legacy
+                )
                 cache_delete(key)
             except Exception as exc:
                 db.rollback()

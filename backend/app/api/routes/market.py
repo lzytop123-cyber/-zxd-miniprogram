@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_optional_user
 from app.core.config import settings
 from app.core.static_url import public_static_path, public_static_url
+from app.core.worker_route import in_worker
 from app.db.session import get_db
 from app.models import MarketFavorite, MarketListing, MarketListingStatus, Store, User
 from app.schemas.common import ResponseModel
@@ -239,7 +240,7 @@ async def upload_market_image(
     )
 
 
-@router.post("/listings", response_model=ResponseModel)
+@in_worker(router.post("/listings", response_model=ResponseModel))
 async def create_listing(
     body: ListingCreateBody,
     user: User = Depends(get_current_user),
@@ -289,7 +290,7 @@ def update_listing(
     return ResponseModel(message="已更新", data=svc.listing_to_dict(db, listing, viewer=user))
 
 
-@router.post("/listings/{listing_id}/submit", response_model=ResponseModel)
+@in_worker(router.post("/listings/{listing_id}/submit", response_model=ResponseModel))
 async def submit_listing(
     listing_id: int,
     user: User = Depends(get_current_user),

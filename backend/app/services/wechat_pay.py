@@ -294,6 +294,18 @@ class WechatPayService:
         return None
 
     @staticmethod
+    def refund_status(refund_no: str, pay_account: ResolvedPayAccount) -> str | None:
+        """只查询退款单状态，不提交退款；微信没有这个退款单时返回 None。"""
+        if _use_mock(pay_account):
+            return None
+        code, message = _client_for(pay_account).query_refund(refund_no)
+        if code == 200:
+            return json.loads(message).get("status")
+        if code == 404:
+            return None
+        raise RuntimeError(f"微信退款查询失败: {code}")
+
+    @staticmethod
     def refund(
         order_no: str,
         refund_amount: Decimal,

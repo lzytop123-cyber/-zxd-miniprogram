@@ -112,6 +112,8 @@ class PricingCopyRequest(BaseModel):
 
 class RefundMarkRequest(BaseModel):
     remark: str = Field(min_length=1, max_length=200)
+    # 微信退款一直没有结果、店里已经另外退给用户时传 true
+    settled_offline: bool = False
 
 
 class PointsAdjustRequest(BaseModel):
@@ -823,6 +825,20 @@ def mark_reservation_refund(
     if not reservation:
         raise HTTPException(status_code=404, detail="订单不存在")
     assert_store_access(admin, reservation.store_id)
+    if body.settled_offline:
+        from app.services.reservation_cancel import settle_refund_offline
+
+        message = settle_refund_offline(db, reservation, body.remark.strip())
+        log_admin_action(
+            db,
+            admin,
+            "settle_refund_offline",
+            target_type="reservation",
+            target_id=reservation.order_no,
+            detail=body.remark,
+        )
+        db.commit()
+        return ResponseModel(message=message)
     db.refresh(reservation, with_for_update=True)
     if reservation.status == 3 and reservation.pay_status == 1 and reservation.pay_type == PayType.wechat:
         raise HTTPException(status_code=409, detail="微信退款待确认，请使用重试退款核对实际结果")

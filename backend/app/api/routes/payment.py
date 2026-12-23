@@ -1,20 +1,23 @@
+import asyncio
 import logging
 from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.core.redis_client import RedisLock
 from app.db.session import get_db
 from app.models import CardPurchaseOrder, Coupon, PayType, RechargeOrder, Reservation, User
 from app.schemas.common import ResponseModel
 from app.services.booking import finalize_reservation_after_pay, fulfill_recharge_order, seat_conflict_excluding
 from app.services.card_service import fulfill_card_purchase
 from app.services.coupon_service import claim_reservation_coupon, refund_coupon_for_reservation
+from app.services.reservation_cancel import REFUND_PENDING
+from app.services.seat_lock import lock_seats
 from app.services.pay_account import list_resolved_accounts_for_notify
 from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
 from app.services.receipts import payment_time
@@ -62,10 +65,7 @@ async def complete_reservation_wechat_payment(
         )
         return "amount_mismatch"
 
-    with RedisLock(f"seat_lock:{reservation.seat_id}", expire=10) as lock:
-        if not lock.acquired:
-            raise HTTPException(status_code=503, detail="座位正在处理中，请稍后重试")
-        db.refresh(reservation, with_for_update=True)
+    with lock_seats(db, reservations=[reservation], busy_status=503):
         if reservation.pay_status in (1, 2):
             return "already_paid"
         reservation.paid_at = payment_time(success_time)
@@ -88,7 +88,7 @@ async def complete_reservation_wechat_payment(
         if conflict or reservation.status == 3 or coupon_error:
             amount = reservation.final_price or Decimal("0")
             reservation.status = 3
-            reservation.refund_remark = "微信退款尚未确认，等待重试或人工核对"
+            reservation.refund_remark = REFUND_PENDING
             db.commit()
             confirmed = amount <= 0
             try:
@@ -133,8 +133,13 @@ def _mchid_mismatch(order_mchid: str | None, notify_mchid: str | None) -> bool:
 async def wechat_pay_notify(request: Request, db: Session = Depends(get_db)):
     """微信支付结果回调（生产环境需配置商户平台 notify_url）。"""
     body = await request.body()
+    # 入账要等座位锁和数据库行锁，不能占用事件循环
+    return await run_in_threadpool(_handle_wechat_notify, db, dict(request.headers), body)
+
+
+def _handle_wechat_notify(db: Session, headers: dict, body: bytes) -> dict:
     accounts = list_resolved_accounts_for_notify(db)
-    result = WechatPayService.verify_notify(dict(request.headers), body, accounts=accounts)
+    result = WechatPayService.verify_notify(headers, body, accounts=accounts)
     if not result:
         raise HTTPException(status_code=400, detail="invalid notify")
 
@@ -180,13 +185,13 @@ async def wechat_pay_notify(request: Request, db: Session = Depends(get_db)):
                     notify_mchid,
                 )
                 return {"code": "SUCCESS", "message": "成功"}
-            await complete_reservation_wechat_payment(
+            asyncio.run(complete_reservation_wechat_payment(
                 db,
                 reservation,
                 attach=result.get("attach"),
                 paid_fen=paid_fen,
                 success_time=result.get("success_time"),
-            )
+            ))
     return {"code": "SUCCESS", "message": "成功"}
 
 

@@ -11,6 +11,7 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.static_url import public_static_path, public_static_url
 from app.core.security import create_access_token
+from app.core.worker_route import in_worker
 from app.db.session import get_db
 from app.models import Coupon, PointLog, User, WechatSubscription
 from app.schemas.common import ResponseModel
@@ -87,7 +88,7 @@ def _to_profile(db: Session, user: User) -> UserProfile:
     )
 
 
-@router.post("/login", response_model=ResponseModel[LoginResponse])
+@in_worker(router.post("/login", response_model=ResponseModel[LoginResponse]))
 async def login(body: LoginRequest, db: Session = Depends(get_db)):
     try:
         wx_data = await WechatService.code_to_openid(body.code)
@@ -181,7 +182,7 @@ def upload_avatar(
     return ResponseModel(message="头像已更新", data=_to_profile(db, user))
 
 
-@router.post("/bind-phone", response_model=ResponseModel[UserProfile])
+@in_worker(router.post("/bind-phone", response_model=ResponseModel[UserProfile]))
 async def bind_phone(
     body: BindPhoneRequest,
     user: User = Depends(get_current_user),

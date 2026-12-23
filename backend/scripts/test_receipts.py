@@ -182,7 +182,7 @@ class ReceiptsTests(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        with patch.object(payment, "RedisLock", return_value=_HeldLock()), patch.object(payment, "finalize_reservation_after_pay", new_callable=AsyncMock):
+        with patch("app.services.seat_lock.RedisLock", return_value=_HeldLock()), patch.object(payment, "finalize_reservation_after_pay", new_callable=AsyncMock):
             result = asyncio.run(payment.complete_reservation_wechat_payment(self.db, order, paid_fen=1800, success_time="2025-08-31T16:01:00Z"))
             self.assertEqual(result, "paid")
             self.assertEqual(order.paid_at, datetime(2025, 9, 1, 0, 1))

@@ -286,7 +286,7 @@ def _occupant_brief(db: Session, row: Reservation) -> dict:
 
 
 def can_swap_reservations(
-    db: Session, left: Reservation, right: Reservation, *, force: bool = False
+    db: Session, left: Reservation, right: Reservation
 ) -> bool:
     try:
         _assert_reservation_can_change_seat(left)
@@ -295,8 +295,6 @@ def can_swap_reservations(
         return False
     if left.id == right.id or left.store_id != right.store_id or left.seat_id == right.seat_id:
         return False
-    if force:
-        return True
     if seat_conflict_excluding(db, right.seat_id, left.start_time, left.end_time, right.id):
         return False
     if seat_conflict_excluding(db, left.seat_id, right.start_time, right.end_time, left.id):
@@ -308,9 +306,8 @@ def swap_reservation_seats(
     db: Session,
     reservation_a: Reservation,
     reservation_b: Reservation,
-    *,
-    force: bool = False,
 ) -> tuple[Seat, Seat]:
+    """对调两单的座位。任何一方的时段在对方座位上还有第三个人时拒绝。"""
     _assert_reservation_can_change_seat(reservation_a)
     _assert_reservation_can_change_seat(reservation_b)
     if reservation_a.id == reservation_b.id:
@@ -324,11 +321,10 @@ def swap_reservation_seats(
     seat_b = db.get(Seat, reservation_b.seat_id)
     if not seat_a or not seat_b:
         raise ValueError("座位不存在")
-    if not force:
-        if seat_conflict_excluding(db, seat_b.id, reservation_a.start_time, reservation_a.end_time, reservation_b.id):
-            raise ValueError(f"座位 {seat_b.seat_code} 在本单时段还有其他人")
-        if seat_conflict_excluding(db, seat_a.id, reservation_b.start_time, reservation_b.end_time, reservation_a.id):
-            raise ValueError(f"座位 {seat_a.seat_code} 在对方时段还有其他人")
+    if seat_conflict_excluding(db, seat_b.id, reservation_a.start_time, reservation_a.end_time, reservation_b.id):
+        raise ValueError(f"座位 {seat_b.seat_code} 在本单时段还有其他人，无法对调")
+    if seat_conflict_excluding(db, seat_a.id, reservation_b.start_time, reservation_b.end_time, reservation_a.id):
+        raise ValueError(f"座位 {seat_a.seat_code} 在对方时段还有其他人，无法对调")
 
     reservation_a.seat_id, reservation_b.seat_id = seat_b.id, seat_a.id
     return seat_a, seat_b
@@ -424,7 +420,7 @@ def seat_options_for_change(db: Session, reservation: Reservation, *, for_admin:
             if for_admin:
                 occupant = _occupant_brief(db, conflict)
                 base["occupied_by"] = occupant
-                base["can_swap"] = can_swap_reservations(db, reservation, conflict, force=True)
+                base["can_swap"] = can_swap_reservations(db, reservation, conflict)
                 base["reason"] = occupant["label"]
             else:
                 base["reason"] = "时段冲突"

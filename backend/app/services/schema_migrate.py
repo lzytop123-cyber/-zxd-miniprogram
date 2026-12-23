@@ -107,6 +107,19 @@ def run_schema_migrations(db: Session) -> dict:
                     if "duplicate" not in msg and "already exists" not in msg:
                         errors.append(f"receipts.store_id: {exc.__class__.__name__}")
 
+        # duration_hours 原为 DECIMAL(5,2)，最大 999.99 小时，约 42 天以上的预约写不进 MySQL。
+        # SQLite 不校验精度，也不支持 MODIFY。
+        if dialect == "mysql" and inspector.has_table("reservations"):
+            hours_type = next(
+                (c["type"] for c in inspector.get_columns("reservations") if c["name"] == "duration_hours"), None
+            )
+            if hours_type is not None and (getattr(hours_type, "precision", None) or 0) < 7:
+                try:
+                    conn.execute(text("ALTER TABLE reservations MODIFY COLUMN duration_hours DECIMAL(7, 2) NULL"))
+                    applied.append("reservations.duration_hours")
+                except Exception as exc:
+                    errors.append(f"reservations.duration_hours: {exc.__class__.__name__}")
+
         backfill_hours = 0
         if inspector.has_table("period_cards"):
             try:

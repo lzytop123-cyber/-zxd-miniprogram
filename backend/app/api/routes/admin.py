@@ -32,6 +32,7 @@ from app.services.admin_permissions import (
 from app.core.config import settings
 from app.core.static_url import public_static_path, public_static_url
 from app.core.security import create_access_token, hash_password, verify_password
+from app.core.worker_route import in_worker
 from app.db.session import get_db
 from app.models import (
     AdminOperationLog,
@@ -101,6 +102,7 @@ from app.services.card_service import BILL_TYPE_LABELS
 from app.services.deal_mapping_service import mark_pending_resolved_by_deal_id, resolve_pending_deal
 from app.services.schema_migrate import get_last_migration_result, run_schema_migrations
 from app.services.login_guard import check_login_attempt, clear_login_attempts
+from app.services.seat_lock import lock_seats
 from app.services.seat_setup import ensure_store_seats, migrate_store_seat_codes, seat_code_to_slot, store_seat_summary
 from app.services.wechat_pay import WechatPayService
 
@@ -283,7 +285,7 @@ def admin_reservations(
 
     refunded_order_nos = [row.order_no for row in rows if row.pay_status == 2]
     manual_refunds = set(db.scalars(select(AdminOperationLog.target_id).where(
-        AdminOperationLog.action == "mark_refund",
+        AdminOperationLog.action.in_(("mark_refund", "settle_refund_offline")),
         AdminOperationLog.target_type == "reservation",
         AdminOperationLog.target_id.in_(refunded_order_nos),
     ))) if refunded_order_nos else set()
@@ -367,13 +369,13 @@ def admin_preview_reservation(
     )
 
 
-@router.post("/reservations/create", response_model=ResponseModel)
+@in_worker(router.post("/reservations/create", response_model=ResponseModel))
 async def admin_create_reservation(
     body: AdminCreateReservationBody,
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    from app.api.routes.reservation import _prepare_booking, _seat_lock
+    from app.api.routes.reservation import _prepare_booking
 
     assert_store_access(admin, body.store_id)
     user = db.get(User, body.user_id)
@@ -389,9 +391,7 @@ async def admin_create_reservation(
         final_price = price
         discount = Decimal("0.00")
 
-    with _seat_lock(seat.id) as lock:
-        if not lock.acquired:
-            raise HTTPException(status_code=409, detail="座位正在被预约，请重试")
+    with lock_seats(db, seat.id):
         if seat_conflict_excluding(db, seat.id, start, end):
             raise HTTPException(status_code=409, detail="该座位时段已被预约，请重新选座")
         reservation = Reservation(
@@ -1462,7 +1462,9 @@ def admin_cancel_reservation(
     assert_store_access(admin, reservation.store_id)
     from app.services.reservation_cancel import cancel_reservation
     user = db.get(User, reservation.user_id)
-    return ResponseModel(message=cancel_reservation(db, reservation, user, "管理员取消预约"))
+    return ResponseModel(message=cancel_reservation(
+        db, reservation, user, "管理员取消预约", confirmed_by_admin=True
+    ))
 
 
 class AdminChangeSeatRequest(BaseModel):
@@ -1528,34 +1530,29 @@ def admin_change_reservation_seat(
     if not reservation:
         raise HTTPException(status_code=404, detail="订单不存在")
     assert_store_access(admin, reservation.store_id)
-    conflict = seat_conflict_excluding(
-        db,
-        body.seat_id,
-        reservation.start_time,
-        reservation.end_time,
-        reservation.id,
-    )
-    if conflict:
-        assert_store_access(admin, conflict.store_id)
+    with lock_seats(db, body.seat_id, reservations=[reservation]):
+        conflict = seat_conflict_excluding(
+            db,
+            body.seat_id,
+            reservation.start_time,
+            reservation.end_time,
+            reservation.id,
+        )
         try:
-            seat_a, seat_b = swap_reservation_seats(db, reservation, conflict, force=True)
+            if conflict:
+                assert_store_access(admin, conflict.store_id)
+                db.refresh(conflict, with_for_update=True)
+                old_seat, new_seat = swap_reservation_seats(db, reservation, conflict)
+                message = f"已对调：{old_seat.seat_code} ↔ {new_seat.seat_code}"
+            else:
+                new_seat, old_seat = change_reservation_seat(db, reservation, body.seat_id)
+                message = f"已换座：{old_seat.seat_code} → {new_seat.seat_code}"
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         db.commit()
-        db.refresh(reservation)
-        return ResponseModel(
-            message=f"已对调：{seat_a.seat_code} ↔ {seat_b.seat_code}",
-            data=_reservation_admin_item(db, reservation),
-        )
-    try:
-        new_seat, old_seat = change_reservation_seat(db, reservation, body.seat_id)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    db.commit()
     db.refresh(reservation)
     return ResponseModel(
-        message=f"已换座：{old_seat.seat_code} → {new_seat.seat_code}",
+        message=message,
         data=_reservation_admin_item(db, reservation),
     )
 
@@ -1573,20 +1570,21 @@ def admin_swap_reservation_seats(
         raise HTTPException(status_code=404, detail="订单不存在")
     assert_store_access(admin, reservation.store_id)
     assert_store_access(admin, other.store_id)
-    try:
-        seat_a, seat_b = swap_reservation_seats(db, reservation, other, force=True)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    with lock_seats(db, reservations=[reservation, other]):
+        try:
+            seat_a, seat_b = swap_reservation_seats(db, reservation, other)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
-    log_admin_action(
-        db,
-        admin,
-        "swap_reservation_seats",
-        target_type="reservation",
-        target_id=reservation.id,
-        detail=f"{reservation.order_no}<->{other.order_no} {seat_a.seat_code}<->{seat_b.seat_code}",
-    )
-    db.commit()
+        log_admin_action(
+            db,
+            admin,
+            "swap_reservation_seats",
+            target_type="reservation",
+            target_id=reservation.id,
+            detail=f"{reservation.order_no}<->{other.order_no} {seat_a.seat_code}<->{seat_b.seat_code}",
+        )
+        db.commit()
     db.refresh(reservation)
     db.refresh(other)
     return ResponseModel(
@@ -1598,7 +1596,7 @@ def admin_swap_reservation_seats(
     )
 
 
-@router.post("/reservations/{reservation_id}/remote-unlock", response_model=ResponseModel)
+@in_worker(router.post("/reservations/{reservation_id}/remote-unlock", response_model=ResponseModel))
 async def admin_reservation_remote_unlock(
     reservation_id: int,
     admin: AdminUser = Depends(get_current_admin),
@@ -2333,7 +2331,7 @@ def list_exchange_records_admin(
     )
 
 
-@router.post("/exchange-records/backfill-prices", response_model=ResponseModel)
+@in_worker(router.post("/exchange-records/backfill-prices", response_model=ResponseModel))
 async def backfill_exchange_prices(
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
