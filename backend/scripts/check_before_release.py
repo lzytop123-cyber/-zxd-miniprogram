@@ -1,7 +1,7 @@
 """上线前人工核对清单。只读：不改数据库，不提交退款，只向微信查询。
 
 列出四件事：
-1. 已取消但微信没确认退回的订单，以及微信那边的实际状态；
+1. 已取消但微信没确认退回的订单，以及显示已退款、微信却没有退过的订单；
 2. 各门店营业时间和营业日历，新版会按它限制预约；
 3. 历史核销和收款是否都写了门店；
 4. 以后的预约里有没有同一座位重复卖出。
@@ -52,15 +52,20 @@ def read_only_session() -> Session:
     return Session(bind=connection, autoflush=False)
 
 
-# ---- 1. 卡住的退款 ----
+# ---- 1 和 2. 退款 ----
 
-def wechat_state(db: Session, order) -> tuple[str | None, str | None]:
-    """返回（退款单状态，订单交易状态）。两个都是查询接口。"""
+def wechat_account(db: Session, order):
     account = wechat_pay.resolve_account_for_mchid(db, order.pay_mchid)
     if order.pay_mchid and account.mchid != order.pay_mchid:
         raise ValueError("原收款商户没有启用，查不了")
     if wechat_pay._use_mock(account):
         raise ValueError("没有配置微信支付，查不了")
+    return account
+
+
+def wechat_state(db: Session, order) -> tuple[str | None, str | None]:
+    """返回（退款单状态，订单交易状态）。两个都是查询接口。"""
+    account = wechat_account(db, order)
     prefix = "RF_CONFLICT_" if order.pay_status == 0 else "RF_CANCEL_"
     code, body = wechat_pay._client_for(account).query_refund(f"{prefix}{order.order_no}")
     if code not in (200, 404):
@@ -123,10 +128,47 @@ def check_refunds(db: Session) -> None:
     for mchid, amount in needed.items():
         print(f"\n  商户号尾号 {mchid}：如果都要原路退，账户里至少要有 {money(amount)}。")
     print(f"\n付了款但没有申请过退款的有 {len(no_show)} 笔，合计 {money(sum(o.final_price or 0 for o in no_show))}。"
-          "\n多数是没到店、时段已过的订单，不需要退款。后台会显示“退款待确认”，不要点“重试退款”。")
+          "\n多数是没入座、时段已过的订单，不需要退款。线上现在也显示“退款待确认”，不要点“重试退款”。"
+          "\n新版会显示“未入座”，不再有这个按钮。")
 
 
-# ---- 2. 营业时间和日历 ----
+def check_false_refunds(db: Session) -> None:
+    """2026-11-24 之前的版本不看微信的返回结果，退款被拒绝也会写成已退款。"""
+    print("\n\n二、显示“已退款”，但微信没有退过的订单")
+    orders = db.execute(text("""
+        SELECT r.order_no, r.user_id, r.store_id, r.final_price, r.pay_mchid, r.refunded_at, r.refund_remark, u.phone
+        FROM reservations r LEFT JOIN users u ON u.id = r.user_id
+        WHERE r.pay_status = 2 AND r.pay_type = 'wechat' AND r.final_price > 0
+          AND NOT EXISTS (SELECT 1 FROM admin_operation_logs l
+                          WHERE l.target_type = 'reservation' AND l.target_id = r.order_no
+                            AND l.action IN ('mark_refund', 'settle_refund_offline'))
+        ORDER BY r.refunded_at""")).all()
+    missing, unknown = [], []
+    for order in orders:
+        try:
+            account = wechat_account(db, order)
+            trade = wechat_pay.WechatPayService.query_order(order.order_no, pay_account=account)
+            state = (trade or {}).get("trade_state")
+        except Exception:
+            state = None
+        if state == "SUCCESS":
+            missing.append(order)
+        elif state != "REFUND":
+            unknown.append(order)
+    print(f"  检查了 {len(orders)} 笔，微信没有退过的 {len(missing)} 笔，"
+          f"合计 {money(sum(o.final_price for o in missing))}；查不到结果的 {len(unknown)} 笔。")
+    for order in missing:
+        print(f"    订单 {order.order_no}，门店 #{order.store_id}，用户 #{order.user_id}"
+              f"（手机尾号 {(order.phone or '')[-4:] or '无'}），{money(order.final_price)}，"
+              f"系统记录的退款时间 {moment(order.refunded_at)}")
+    if missing:
+        print("  请先确认有没有另外补偿过。没有的话，用户可能还没收到钱，需要在微信商户平台退款。")
+    if unknown:
+        print("  查不到结果的订单：" + "、".join(o.order_no for o in unknown[:20])
+              + ("等" if len(unknown) > 20 else "") + "。请到商户平台核对。")
+
+
+# ---- 3. 营业时间和日历 ----
 
 def window(opened, closed) -> tuple[time, time] | None:
     """和新版 store_schedule._day_window 的规则一致。"""
@@ -153,7 +195,7 @@ def paid_on(db: Session, store_id: int, day) -> list:
 
 
 def check_hours(db: Session) -> None:
-    print("\n\n二、营业时间和营业日历（新版会按这里限制预约，请逐店确认）")
+    print("\n\n三、营业时间和营业日历（新版会按这里限制预约，请逐店确认）")
     today = datetime.now().date()
     stores = db.execute(text("SELECT id, name, status, open_time, close_time FROM stores ORDER BY id")).all()
     for store in stores:
@@ -180,10 +222,10 @@ def check_hours(db: Session) -> None:
                   + (f"。[注意] 当天已有 {len(booked)} 个付过款的预约" if booked and hours is None else ""))
 
 
-# ---- 3. 历史数据的门店 ----
+# ---- 4. 历史数据的门店 ----
 
 def check_store_ownership(db: Session) -> None:
-    print("\n\n三、历史核销和收款的门店")
+    print("\n\n四、历史核销和收款的门店")
     columns = {
         table: {c["name"] for c in inspect(db.connection()).get_columns(table)}
         if inspect(db.connection()).has_table(table) else set()
@@ -211,10 +253,10 @@ def check_store_ownership(db: Session) -> None:
     print("  补数据脚本会把无法按订单判断的记录都记到 1 号店。理工大店开业后的记录请先确认是哪家店的。")
 
 
-# ---- 4. 重复占座 ----
+# ---- 5. 重复占座 ----
 
 def check_double_booking(db: Session) -> None:
-    print("\n\n四、以后的预约里同一座位重复卖出")
+    print("\n\n五、以后的预约里同一座位重复卖出")
     orders = db.execute(text("""
         SELECT id, order_no, store_id, seat_id, start_time, end_time FROM reservations
         WHERE status IN (0, 1) AND pay_status = 1 AND end_time > :now ORDER BY start_time"""),
@@ -237,7 +279,7 @@ def main() -> int:
     failed = 0
     db = read_only_session()
     try:
-        for check in (check_refunds, check_hours, check_store_ownership, check_double_booking):
+        for check in (check_refunds, check_false_refunds, check_hours, check_store_ownership, check_double_booking):
             try:
                 check(db)
             except Exception as exc:
