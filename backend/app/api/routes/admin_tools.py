@@ -1032,7 +1032,6 @@ def delete_store_calendar_day(
     admin: AdminUser = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    assert_store_access(admin, store_id)
     try:
         day = date.fromisoformat(day_str)
     except ValueError:

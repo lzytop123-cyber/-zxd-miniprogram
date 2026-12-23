@@ -16,7 +16,7 @@
       type="info"
       :closable="false"
       show-icon
-      title="闭店日不可预约；特殊营业时间会限制当天的预约和续时（最早 7:30，最晚 23:30）。已付款的预约不受影响，需要时请人工联系同学。"
+      title="用于标记闭店日或特殊营业时间，后续预约校验可接入此配置。"
       style="margin-bottom: 16px"
     />
 

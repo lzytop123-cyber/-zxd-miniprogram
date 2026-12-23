@@ -72,24 +72,6 @@ def get_receipt(db, receipt_id):
     return row
 
 
-def can_access_receipt(db: Session, admin: AdminUser, receipt_id: int) -> bool:
-    """店长只能操作本店收款；尚未回填门店的旧记录按关联订单判断。"""
-    sid = scope_store_id(admin, None)
-    query = svc.apply_store_scope(select(Receipt.id).where(Receipt.id == receipt_id), sid)
-    return db.scalar(query) is not None
-
-
-def assert_receipt_access(db: Session, admin: AdminUser, receipt_id: int) -> None:
-    if not can_access_receipt(db, admin, receipt_id):
-        raise HTTPException(403, "无权操作其他门店或未归属门店的收款")
-
-
-def scoped_candidates(db: Session, admin: AdminUser) -> list[dict]:
-    items = platform_svc.candidates(db)
-    sid = scope_store_id(admin, None)
-    return items if sid is None else [item for item in items if item.get("store_id") == sid]
-
-
 def receipt_retry(row: Receipt, body: ReceiptBody):
     if any((getattr(row, key) or "") != (value or "") for key, value in body.model_dump(exclude={"request_id"}).items()):
         raise HTTPException(409, "该请求已保存其他内容，请刷新后重新登记")
@@ -152,8 +134,8 @@ def sync_all(admin: AdminUser = Depends(get_current_admin), db: Session = Depend
 
 
 @router.get("/platform-review", response_model=ResponseModel)
-def platform_review(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)):
-    items = scoped_candidates(db, admin)
+def platform_review(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), _: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)):
+    items = platform_svc.candidates(db)
     return ResponseModel(data=PageResult(items=items[(page - 1) * page_size:page * page_size], total=len(items), page=page, page_size=page_size))
 
 
@@ -161,7 +143,7 @@ def platform_review(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1,
 def bulk_reconcile(admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)):
     """先关联已有手工登记，再用参考价把剩余能定的批量入账；其余保持待核对。"""
     linked = inserted = skipped = 0
-    for item in scoped_candidates(db, admin):
+    for item in platform_svc.candidates(db):
         channel, day = item["channel"], item["received_on"]
         amount = item["amount"] or item["reference_price"]
         if not channel or not day or not amount or day > svc.today():
@@ -174,9 +156,6 @@ def bulk_reconcile(admin: AdminUser = Depends(get_current_admin), db: Session = 
             continue
         if item["existing_receipt_id"]:
             row = db.get(Receipt, item["existing_receipt_id"])
-            if row and not can_access_receipt(db, admin, row.id):
-                skipped += 1
-                continue
             if not row or not row.source_key.startswith("manual:") or row.channel != channel or row.amount != amount or row.received_on != day:
                 skipped += 1
                 continue
@@ -209,7 +188,6 @@ def confirm_platform(order_id: int, body: PlatformConfirmBody, admin: AdminUser 
     order = db.get(MeituanOrder, order_id)
     if not order or order.status not in platform_svc.ELIGIBLE:
         raise HTTPException(404, "未找到已核销记录")
-    assert_store_access(admin, order.store_id)
     if body.received_on > svc.today():
         raise HTTPException(400, "核销入账日期不能晚于今天")
     key = platform_svc.source_key(order_id)
@@ -232,7 +210,6 @@ def confirm_platform(order_id: int, body: PlatformConfirmBody, admin: AdminUser 
             if item["existing_receipt_id"] and item["existing_receipt_id"] != body.existing_receipt_id:
                 raise HTTPException(409, "请关联该流水号对应的原收款记录")
             row = get_receipt(db, body.existing_receipt_id)
-            assert_receipt_access(db, admin, row.id)
             if not row.source_key.startswith("manual:") or row.channel != body.channel or row.amount != body.amount or row.received_on != body.received_on:
                 raise HTTPException(409, "只能关联渠道、金额、日期一致的手工收款记录")
             changed = db.execute(update(Receipt).where(Receipt.id == row.id, Receipt.source_key == row.source_key).values(source_key=key, source_refunded=item["source_refunded"]))
@@ -343,7 +320,6 @@ def create(body: ReceiptBody, admin: AdminUser = Depends(get_current_admin), db:
 @router.patch("/{receipt_id}/date", response_model=ResponseModel)
 def confirm_date(receipt_id: int, body: DateBody, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)):
     get_receipt(db, receipt_id)
-    assert_receipt_access(db, admin, receipt_id)
     if body.received_on > svc.today():
         raise HTTPException(400, "收款日期不能晚于今天")
     changed = db.execute(update(Receipt).where(Receipt.id == receipt_id, Receipt.received_on.is_(None)).values(received_on=body.received_on))
@@ -357,7 +333,6 @@ def confirm_date(receipt_id: int, body: DateBody, admin: AdminUser = Depends(get
 @router.post("/{receipt_id}/refunds", response_model=ResponseModel)
 def create_refund(receipt_id: int, body: RefundBody, admin: AdminUser = Depends(get_current_admin), db: Session = Depends(get_db)):
     receipt = get_receipt(db, receipt_id)
-    assert_receipt_access(db, admin, receipt_id)
     request_id = str(body.request_id)
     existing = db.scalar(select(ReceiptRefund).where(ReceiptRefund.request_id == request_id))
     if existing:

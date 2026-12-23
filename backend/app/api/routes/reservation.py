@@ -56,7 +56,6 @@ from app.api.routes.payment import complete_reservation_wechat_payment
 from app.services.coupon_service import apply_coupon, claim_reservation_coupon
 from app.services.reservation_cancel import cancel_reservation
 from app.services.pay_account import assert_store_allows_pay_type, resolve_pay_account
-from app.services.store_schedule import apply_store_schedule, validate_store_open
 from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
 
 router = APIRouter(prefix="/reservation", tags=["预约"])
@@ -93,7 +92,6 @@ def _prepare_booking(db: Session, body, require_seat: bool = False):
     try:
         start, end = resolve_booking_window(body.bill_type, body.start_time, body.end_time, rule)
         validate_booking_start_advance(start, get_booking_start_max_advance_days(db))
-        start, end = apply_store_schedule(db, body.store_id, body.bill_type, start, end)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if body.bill_type == BillType.session:
@@ -421,10 +419,6 @@ async def pay(
     if not store:
         raise HTTPException(status_code=404, detail="门店不存在")
     try:
-        # 时段在下单时已校验；付款前只确认门店没有临时停业或闭店
-        validate_store_open(
-            db, reservation.store_id, reservation.bill_type, reservation.start_time, reservation.end_time
-        )
         assert_store_allows_pay_type(store, body.pay_type.value)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

@@ -32,7 +32,6 @@ from app.services.store_hours import (
     store_range_bounds,
     validate_store_time_range,
 )
-from app.services.store_schedule import validate_extension_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -940,7 +939,6 @@ def extend_reservation_with_balance(
         raise ValueError("预约已结束，不可续时")
 
     new_end_time = reservation.end_time + timedelta(hours=extra_hours)
-    validate_extension_schedule(db, reservation, new_end_time)
     conflict = seat_conflict_excluding(
         db,
         reservation.seat_id,

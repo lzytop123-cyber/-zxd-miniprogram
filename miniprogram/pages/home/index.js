@@ -538,10 +538,6 @@ Page({
   },
 
   showWifi() {
-    if (!auth.isLoggedIn()) {
-      auth.goLogin('/pages/home/index')
-      return
-    }
     const stores = this.data.stores || []
     const store = stores[0]
     if (!store || !store.id) {

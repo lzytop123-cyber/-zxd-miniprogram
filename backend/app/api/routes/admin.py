@@ -5,7 +5,7 @@ import uuid
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -100,7 +100,6 @@ from app.services.card_service import refund_period_card_consume, repair_misissu
 from app.services.card_service import BILL_TYPE_LABELS
 from app.services.deal_mapping_service import mark_pending_resolved_by_deal_id, resolve_pending_deal
 from app.services.schema_migrate import get_last_migration_result, run_schema_migrations
-from app.services.login_guard import check_login_attempt, clear_login_attempts
 from app.services.seat_setup import ensure_store_seats, migrate_store_seat_codes, seat_code_to_slot, store_seat_summary
 from app.services.wechat_pay import WechatPayService
 
@@ -152,12 +151,10 @@ def _admin_profile(db: Session, admin: AdminUser) -> dict:
 
 
 @router.post("/login", response_model=ResponseModel[AdminLoginResponse])
-def admin_login(body: AdminLoginRequest, request: Request, db: Session = Depends(get_db)):
-    check_login_attempt(request, body.username)
+def admin_login(body: AdminLoginRequest, db: Session = Depends(get_db)):
     admin = db.scalar(select(AdminUser).where(AdminUser.username == body.username))
     if not admin or not verify_password(body.password, admin.password_hash):
         raise HTTPException(status_code=401, detail="用户名或密码错误")
-    clear_login_attempts(request, body.username)
     if admin_role(admin) == ROLE_STORE and not admin.store_id:
         raise HTTPException(status_code=403, detail="店长账号未绑定门店，请联系总部")
     token = create_access_token(f"admin:{admin.id}")
