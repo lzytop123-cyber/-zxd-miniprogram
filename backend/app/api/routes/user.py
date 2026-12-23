@@ -270,6 +270,8 @@ def redeem_points(
     if not tier:
         raise HTTPException(status_code=400, detail="兑换档位无效")
     cost = int(tier["points"])
+    # 连点时逐个处理，避免同一份积分兑出多张券
+    db.refresh(user, with_for_update=True)
     if (user.total_points or 0) < cost:
         raise HTTPException(status_code=400, detail=f"积分不足，需要 {cost} 积分")
 

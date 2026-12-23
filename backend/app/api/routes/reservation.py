@@ -852,6 +852,10 @@ def checkout(
     reservation = db.get(Reservation, reservation_id)
     if not reservation or reservation.user_id != user.id:
         raise HTTPException(status_code=404, detail="订单不存在")
+    # 连点或与自动离座同时发生时，只计一次学习时长和积分
+    db.commit()
+    db.refresh(reservation, with_for_update=True)
+    db.refresh(user, with_for_update=True)
     if reservation.pay_status != 1:
         raise HTTPException(status_code=400, detail="订单未支付")
     if reservation.status != 1:
