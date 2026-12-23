@@ -170,9 +170,8 @@ class ReleaseTransactionTests(IsolatedAsyncioTestCase):
         order.pay_type, order.pay_status = PayType.wechat, 1
         self.db.commit()
         with patch.object(reservation.WechatPayService, "refund", side_effect=[False, True]) as refund:
-            with self.assertRaises(HTTPException) as error:
-                reservation.cancel(order.id, self.user, self.db)
-            self.assertEqual(error.exception.status_code, 503)
+            result = reservation.cancel(order.id, self.user, self.db)
+            self.assertEqual(result.data, {"refund_pending": True})
             self.db.refresh(order)
             self.assertEqual((order.status, order.pay_status, order.refunded_at), (3, 1, None))
             reservation.cancel(order.id, self.user, self.db)

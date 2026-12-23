@@ -840,7 +840,13 @@ def reservation_status_display(
         if reservation.pay_status == 2:
             return "已退款", None
         if reservation.pay_status == 0 and reservation.paid_at:
-            return "退款待确认", reservation.refund_remark
+            return "退款处理中", "款项将原路退回，到账时间以微信通知为准"
+        if (
+            reservation.pay_status == 1
+            and reservation.pay_type == PayType.wechat
+            and reservation.refund_remark
+        ):
+            return "退款处理中", "款项将原路退回，到账时间以微信通知为准"
         return "已取消", None
     if reservation.pay_status != 1:
         return "待支付", "请完成支付后使用"

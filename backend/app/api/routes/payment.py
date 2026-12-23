@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -69,7 +70,8 @@ async def complete_reservation_wechat_payment(
             return "already_paid"
         reservation.paid_at = payment_time(success_time)
         reservation.pay_type = PayType.wechat
-        conflict = seat_conflict_excluding(
+        # 时段已结束才到账的订单无法使用，按冲突原路退款
+        conflict = reservation.end_time <= datetime.now() or seat_conflict_excluding(
             db,
             reservation.seat_id,
             reservation.start_time,
@@ -88,19 +90,20 @@ async def complete_reservation_wechat_payment(
             reservation.status = 3
             reservation.refund_remark = "微信退款尚未确认，等待重试或人工核对"
             db.commit()
-            confirmed = False
+            confirmed = amount <= 0
             try:
-                pay_acc = resolve_account_for_mchid(db, reservation.pay_mchid)
-                if reservation.pay_mchid and pay_acc.mchid != reservation.pay_mchid:
-                    raise ValueError("原收款商户不可用")
-                confirmed = WechatPayService.refund(
-                    reservation.order_no,
-                    amount,
-                    amount,
-                    "座位冲突自动退款",
-                    pay_account=pay_acc,
-                    confirmed_refund_no=f"RF_CONFLICT_{reservation.order_no}",
-                )
+                if not confirmed:
+                    pay_acc = resolve_account_for_mchid(db, reservation.pay_mchid)
+                    if reservation.pay_mchid and pay_acc.mchid != reservation.pay_mchid:
+                        raise ValueError("原收款商户不可用")
+                    confirmed = WechatPayService.refund(
+                        reservation.order_no,
+                        amount,
+                        amount,
+                        "座位冲突自动退款",
+                        pay_account=pay_acc,
+                        confirmed_refund_no=f"RF_CONFLICT_{reservation.order_no}",
+                    )
             except Exception:
                 logger.exception("座位冲突自动退款失败 order_no=%s", reservation.order_no)
             if not confirmed:

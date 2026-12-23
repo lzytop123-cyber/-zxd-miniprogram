@@ -169,7 +169,7 @@ class ReceiptsTests(unittest.TestCase):
         import asyncio
         from unittest.mock import AsyncMock
         from app.api.routes import payment
-        order = Reservation(order_no="RES-TIME", user_id=1, store_id=1, seat_id=1, bill_type=BillType.hourly, start_time=datetime(2025, 9, 1, 10), end_time=datetime(2025, 9, 1, 11), final_price=Decimal("18"), pay_status=0)
+        order = Reservation(order_no="RES-TIME", user_id=1, store_id=1, seat_id=1, bill_type=BillType.hourly, start_time=datetime(2099, 9, 1, 10), end_time=datetime(2099, 9, 1, 11), final_price=Decimal("18"), pay_status=0)
         self.db.add(order)
         self.db.commit()
         # Isolate Redis/door notification side effects; real payment state changes stay under test.
