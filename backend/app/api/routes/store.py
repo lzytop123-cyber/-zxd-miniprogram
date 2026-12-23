@@ -5,10 +5,11 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_optional_user
 from app.core.redis_client import cache_delete, cache_get, cache_set
 from app.core.static_url import public_static_path, public_static_url
 from app.db.session import get_db
-from app.models import PricingRule, Reservation, Seat, Store, Zone
+from app.models import PricingRule, Reservation, Seat, Store, User, Zone
 from app.schemas.common import ResponseModel
 from app.schemas.store import PricingItem, SeatItem, StoreDetail, StoreListItem
 from app.services.business import calc_distance, find_busy_seat_ids, get_seats_status_map
@@ -195,11 +196,20 @@ def list_stores(
 
 
 @router.get("/{store_id}", response_model=ResponseModel[StoreDetail])
-def get_store(store_id: int, db: Session = Depends(get_db)):
+def get_store(
+    store_id: int,
+    user: User | None = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
     store = db.get(Store, store_id)
     if not store or store.status != 1:
         raise HTTPException(status_code=404, detail="门店不存在")
-    return ResponseModel(data=_store_detail(store))
+    detail = _store_detail(store)
+    if user is None:
+        # WiFi 仅登录用户可见；名称一并隐藏，避免旧版小程序显示成“无密码”
+        detail.wifi_name = None
+        detail.wifi_password = None
+    return ResponseModel(data=detail)
 
 
 @router.get("/{store_id}/seats", response_model=ResponseModel[list[SeatItem]])
