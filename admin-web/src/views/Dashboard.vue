@@ -58,6 +58,7 @@
       </div>
     </section>
 
+    <StoreManager ref="manager" />
     <!-- 运营待办 -->
     <section class="panel">
       <header class="panel-head">
@@ -133,6 +134,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import StoreManager from '../components/StoreManager.vue'
+const manager = ref<InstanceType<typeof StoreManager>>()
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onWorkingStoreChange, workingStoreParams } from '../utils/workingStore'
 import { getAdminToken } from '../utils/adminAuth'
@@ -176,7 +179,7 @@ const store_count = computed(() => stats.value.store_count ?? 0)
 
 const primary = computed(() => [
   {
-    label: '今日营收', value: `¥${fmt(stats.value.today_revenue)}`,
+    label: '今日新建已付预约额', value: `¥${fmt(stats.value.today_revenue)}`,
     icon: Money, accent: 'accent-yellow',
     hint: `本月累计 ¥${fmt(stats.value.month_revenue)}`,
     progress: null, progressHint: '',
@@ -342,6 +345,7 @@ async function remoteUnlockDoor() {
   }
 }
 async function refreshAll() {
+  manager.value?.refresh()
   loading.value = true
   try { await Promise.all([loadStats(), loadRevenue(), loadTodos()]) }
   finally { loading.value = false }
