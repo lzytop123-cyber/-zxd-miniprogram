@@ -1,30 +1,36 @@
 """上线前人工核对清单。只读：不改数据库，不提交退款，只向微信查询。
 
-列出四件事：
+先列出运行环境和订单总数，再列出五件事：
 1. 已取消但微信没确认退回的订单，以及显示已退款、微信却没有退过的订单；
 2. 各门店营业时间和营业日历，新版会按它限制预约；
 3. 历史核销和收款是否都写了门店；
-4. 以后的预约里有没有同一座位重复卖出。
+4. 以后的预约里有没有同一座位重复卖出，以及这些订单怎么来的。
 
-新旧版本的后端都能运行，不需要先部署。在服务器的 /opt/zxd-pro 目录执行：
+（退款算两件。）新旧版本的后端都能运行，SQLite 和 MySQL 都支持，不需要先部署。
+在服务器的后端目录里，用后端自己的虚拟环境执行：
 
-    docker compose -f docker-compose.prod.yml --env-file .env.docker \
-        exec -T api python - < check_before_release.py
+    cd /opt/zxd-pro/backend && venv/bin/python -B - < /tmp/check_before_release.py
 
 输出含订单号、用户编号、手机尾号和加余额时填的备注，不含昵称和完整手机号。
 """
 import json
 import logging
+import re
 import sys
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from itertools import combinations
+from pathlib import Path
+from types import SimpleNamespace
 
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.session import engine
-from app.services import booking, wechat_pay
+from app.models import Reservation, ReservationLeave, Seat
+from app.services import business, reservation_leave, store_hours, wechat_pay
 
 OPEN, CLOSE = time(7, 30), time(23, 30)
 SECOND_STORE_OPENED = datetime(2026, 11, 13)
@@ -41,15 +47,64 @@ def moment(value) -> str:
 
 
 def clock(value) -> time | None:
-    """MySQL 的 TIME 列在原生查询里是 timedelta。"""
-    return (datetime.min + value).time() if isinstance(value, timedelta) else value
+    """TIME 列在原生查询里，MySQL 返回 timedelta，SQLite 返回字符串。"""
+    if isinstance(value, timedelta):
+        return (datetime.min + value).time()
+    return time.fromisoformat(value) if isinstance(value, str) else value
+
+
+def plain(value):
+    """SQLite 的日期时间在原生查询里是字符串，转回日期类型。"""
+    if isinstance(value, str) and re.match(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d", value):
+        return datetime.fromisoformat(value)
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", value):
+        return datetime.fromisoformat(value).date()
+    return value
+
+
+def fetch(db: Session, sql: str, **params) -> list[SimpleNamespace]:
+    rows = db.execute(text(sql), params).mappings().all()
+    return [SimpleNamespace(**{key: plain(value) for key, value in row.items()}) for row in rows]
 
 
 def read_only_session() -> Session:
+    if engine.dialect.name == "sqlite" and not Path(engine.url.database or "").is_file():
+        sys.exit(f"找不到数据库文件 {engine.url.database}。请先进入后端目录再运行。")
     connection = engine.connect()
-    connection.execute(text("SET SESSION TRANSACTION READ ONLY"))
+    if engine.dialect.name == "sqlite":
+        connection.execute(text("PRAGMA query_only = ON"))
+    else:
+        connection.execute(text("SET SESSION TRANSACTION READ ONLY"))
     connection.commit()
     return Session(bind=connection, autoflush=False)
+
+
+# ---- 运行环境 ----
+
+def check_environment(db: Session) -> None:
+    print("\n运行环境")
+    if engine.dialect.name == "sqlite":
+        path = Path(engine.url.database).resolve()
+        journal = db.execute(text("PRAGMA journal_mode")).scalar()
+        print(f"  数据库：SQLite，{path}，{path.stat().st_size} 字节，journal_mode={journal}")
+    else:
+        print(f"  数据库：{engine.dialect.name}")
+    account = wechat_pay.default_pay_account()
+    print(f"  APP_ENV={settings.app_env}，微信支付：{'模拟（不会真的收款）' if wechat_pay._use_mock(account) else '真实'}")
+    try:
+        import redis
+
+        redis.from_url(settings.redis_url, socket_connect_timeout=1).ping()
+        print("  Redis：能连上")
+    except Exception as exc:
+        print(f"  Redis：连不上（{type(exc).__name__}）")
+    print("  预约订单按支付方式和状态统计（状态 0 已约 1 使用中 2 完成 3 取消；支付 0 未付 1 已付 2 已退）：")
+    for row in fetch(db, """
+        SELECT pay_type, status, pay_status, COUNT(*) AS total, SUM(final_price) AS amount,
+               MIN(created_at) AS first_at, MAX(created_at) AS last_at
+        FROM reservations GROUP BY pay_type, status, pay_status ORDER BY pay_type, status, pay_status"""):
+        print(f"    {row.pay_type or '未选支付方式'}，状态 {row.status}，支付 {row.pay_status}：{row.total} 笔，"
+              f"{money(row.amount)}，{moment(row.first_at)} 至 {moment(row.last_at)}")
 
 
 # ---- 1 和 2. 退款 ----
@@ -92,11 +147,11 @@ def refund_advice(refund: str | None, trade: str | None) -> tuple[str, bool]:
 
 def check_refunds(db: Session) -> None:
     print("\n一、已取消但没确认退回的微信订单")
-    orders = db.execute(text(f"""
+    orders = fetch(db, f"""
         SELECT r.id, r.order_no, r.user_id, r.store_id, r.final_price, r.pay_status, r.paid_at, r.created_at,
                r.start_time, r.pay_mchid, r.refund_remark, u.phone
         FROM reservations r LEFT JOIN users u ON u.id = r.user_id
-        WHERE {STUCK} ORDER BY r.created_at""")).all()
+        WHERE {STUCK} ORDER BY r.created_at""")
     asked = [o for o in orders if o.refund_remark]
     no_show = [o for o in orders if not o.refund_remark]
     print(f"申请过退款但没确认的有 {len(asked)} 笔，合计 {money(sum(o.final_price or 0 for o in asked))}。")
@@ -119,10 +174,10 @@ def check_refunds(db: Session) -> None:
         elif unpaid:
             needed[(order.pay_mchid or "默认")[-4:]] += amount
         print(f"    {advice}")
-        for log in db.execute(text("""
+        for log in fetch(db, """
             SELECT amount, remark, created_at FROM wallet_logs
             WHERE user_id = :user AND type = 'recharge' AND ref_order IS NULL AND created_at > :since
-            ORDER BY created_at LIMIT 5"""), {"user": order.user_id, "since": order.created_at}):
+            ORDER BY created_at LIMIT 5""", user=order.user_id, since=order.created_at):
             print(f"    下单后店里给这位用户加过余额：{moment(log.created_at)}，{money(log.amount)}，"
                   f"备注“{(log.remark or '')[:30]}”。请确认是不是补偿这一单。")
     for mchid, amount in needed.items():
@@ -135,14 +190,14 @@ def check_refunds(db: Session) -> None:
 def check_false_refunds(db: Session) -> None:
     """2026-11-24 之前的版本不看微信的返回结果，退款被拒绝也会写成已退款。"""
     print("\n\n二、显示“已退款”，但微信没有退过的订单")
-    orders = db.execute(text("""
+    orders = fetch(db, """
         SELECT r.order_no, r.user_id, r.store_id, r.final_price, r.pay_mchid, r.refunded_at, r.refund_remark, u.phone
         FROM reservations r LEFT JOIN users u ON u.id = r.user_id
         WHERE r.pay_status = 2 AND r.pay_type = 'wechat' AND r.final_price > 0
           AND NOT EXISTS (SELECT 1 FROM admin_operation_logs l
                           WHERE l.target_type = 'reservation' AND l.target_id = r.order_no
                             AND l.action IN ('mark_refund', 'settle_refund_offline'))
-        ORDER BY r.refunded_at""")).all()
+        ORDER BY r.refunded_at""")
     missing, unknown = [], []
     for order in orders:
         try:
@@ -186,18 +241,18 @@ def label(value) -> str:
 
 
 def paid_on(db: Session, store_id: int, day) -> list:
-    return db.execute(text("""
-        SELECT id, order_no, bill_type, start_time, end_time FROM reservations
+    midnight = datetime.combine(day, time())
+    return fetch(db, """
+        SELECT id FROM reservations
         WHERE store_id = :store AND status IN (0, 1) AND pay_status = 1
-          AND start_time < :next_day AND end_time > :day"""),
-        {"store": store_id, "day": datetime.combine(day, time()),
-         "next_day": datetime.combine(day, time()) + timedelta(days=1)}).all()
+          AND start_time < :next_day AND end_time > :day""",
+        store=store_id, day=midnight, next_day=midnight + timedelta(days=1))
 
 
 def check_hours(db: Session) -> None:
     print("\n\n三、营业时间和营业日历（新版会按这里限制预约，请逐店确认）")
     today = datetime.now().date()
-    stores = db.execute(text("SELECT id, name, status, open_time, close_time FROM stores ORDER BY id")).all()
+    stores = fetch(db, "SELECT id, name, status, open_time, close_time FROM stores ORDER BY id")
     for store in stores:
         opened, closed = clock(store.open_time), clock(store.close_time)
         usual = window(opened, closed)
@@ -210,9 +265,9 @@ def check_hours(db: Session) -> None:
             print("    [注意] 按这个时间算，新版上线后每天都不能预约。")
         elif usual != (OPEN, CLOSE):
             print("    [注意] 比现在的 07:30-23:30 短。如果不是真实营业时间，请先在后台改好。")
-        days = db.execute(text("""
+        days = fetch(db, """
             SELECT day, is_closed, open_time, close_time, remark FROM store_calendar_days
-            WHERE store_id = :store AND day >= :today ORDER BY day"""), {"store": store.id, "today": today}).all()
+            WHERE store_id = :store AND day >= :today ORDER BY day""", store=store.id, today=today)
         print(f"    今天起的日历设置：{len(days)} 天。")
         for row in days:
             hours = None if row.is_closed else window(clock(row.open_time) or opened, clock(row.close_time) or closed)
@@ -255,22 +310,62 @@ def check_store_ownership(db: Session) -> None:
 
 # ---- 5. 重复占座 ----
 
+def occupied(order: Reservation, leaves: list) -> list[tuple[datetime, datetime]]:
+    """这笔预约每天真正占用座位的时段：夜读只算晚间，请假的日子不算。"""
+    spans = []
+    day = order.start_time.date()
+    while day <= order.end_time.date():
+        if not any(first <= day <= last for first, last in leaves):
+            begin, end = datetime.combine(day, time()), datetime.combine(day, time()) + timedelta(days=1)
+            if order.bill_type in business.NIGHT_BILL_TYPES:
+                first, last, _ = store_hours.night_seat_block_window_for_date(day)
+                spans.append((datetime.combine(day, first), datetime.combine(day, last)))
+            elif max(begin, order.start_time) < min(end, order.end_time):
+                spans.append((max(begin, order.start_time), min(end, order.end_time)))
+        day += timedelta(days=1)
+    return spans
+
+
+def order_history(db: Session, order: Reservation) -> None:
+    print(f"      订单 {order.order_no}：{order.bill_type.value}，{moment(order.start_time)} 至 {moment(order.end_time)}，"
+          f"{moment(order.created_at)} 创建，支付方式 {order.pay_type.value if order.pay_type else '无'}，状态 {order.status}")
+    for leave in db.scalars(select(ReservationLeave).where(ReservationLeave.reservation_id == order.id)
+                            .order_by(ReservationLeave.id)):
+        print(f"        请假 {leave.start_date} 至 {leave.end_date}（{leave.status}），{moment(leave.created_at)} 登记，"
+              f"原座位 #{leave.original_seat_id}，之后座位 #{leave.target_seat_id}，"
+              f"结束时间 {moment(leave.prev_end_time)} 改为 {moment(leave.new_end_time)}")
+    for log in fetch(db, """
+        SELECT action, detail, created_at FROM admin_operation_logs
+        WHERE target_type = 'reservation' AND (target_id = :no OR target_id = :id OR detail LIKE :like)
+        ORDER BY created_at LIMIT 10""", no=order.order_no, id=str(order.id), like=f"%{order.order_no}%"):
+        print(f"        后台操作 {moment(log.created_at)} {log.action}：{(log.detail or '')[:80]}")
+
+
 def check_double_booking(db: Session) -> None:
     print("\n\n五、以后的预约里同一座位重复卖出")
-    orders = db.execute(text("""
-        SELECT id, order_no, store_id, seat_id, start_time, end_time FROM reservations
-        WHERE status IN (0, 1) AND pay_status = 1 AND end_time > :now ORDER BY start_time"""),
-        {"now": datetime.now()}).all()
-    pairs = {}
-    for order in orders:
-        other = booking.find_seat_conflict(db, order.seat_id, order.start_time, order.end_time, order.id)
-        if other is not None and other.pay_status == 1 and other.end_time > datetime.now():
-            pairs.setdefault(frozenset((order.id, other.id)), (order, other))
+    now = datetime.now()
+    orders = db.scalars(select(Reservation).where(
+        Reservation.status.in_((0, 1)), Reservation.pay_status == 1, Reservation.end_time > now,
+    ).order_by(Reservation.start_time)).all()
+    leaves = reservation_leave.get_active_leaves_map(db, [order.id for order in orders])
+    spans = {order.id: occupied(order, leaves.get(order.id, [])) for order in orders}
+    pairs = []
+    for left, right in combinations(orders, 2):
+        if left.seat_id != right.seat_id:
+            continue
+        clash = sorted({max(a, c).date() for a, b in spans[left.id] for c, d in spans[right.id] if a < d and c < b})
+        future = [day for day in clash if day >= now.date()]
+        if clash:
+            pairs.append((left, right, clash, future))
     print(f"  检查了 {len(orders)} 个付过款的预约，发现 {len(pairs)} 组重复。")
-    for order, other in pairs.values():
-        seat = db.execute(text("SELECT seat_code FROM seats WHERE id = :id"), {"id": order.seat_id}).scalar()
-        print(f"    门店 #{order.store_id} 座位 {seat}：订单 {order.order_no}（{moment(order.start_time)} 开始）"
-              f"和 {other.order_no}（{moment(other.start_time)} 开始）。请给其中一位换座。")
+    for left, right, clash, future in pairs:
+        seat = db.get(Seat, left.seat_id)
+        print(f"    门店 #{left.store_id} 座位 {seat.seat_code}（座位编号 #{seat.id}）：{clash[0]} 至 {clash[-1]} 之间有 "
+              f"{len(clash)} 天重叠，今天起还剩 {len(future)} 天。")
+        order_history(db, left)
+        order_history(db, right)
+        if future:
+            print("      请给其中一位换座。")
 
 
 def main() -> int:
@@ -279,7 +374,7 @@ def main() -> int:
     failed = 0
     db = read_only_session()
     try:
-        for check in (check_refunds, check_false_refunds, check_hours, check_store_ownership, check_double_booking):
+        for check in (check_environment, check_refunds, check_false_refunds, check_hours, check_store_ownership, check_double_booking):
             try:
                 check(db)
             except Exception as exc:
@@ -289,7 +384,7 @@ def main() -> int:
                 db.rollback()
     finally:
         db.close()
-        # 连接带着只读设置，不能还给连接池
+        # 连接带着只读设置，不还给连接池
         db.get_bind().invalidate()
     print("\n核对结束。")
     return 1 if failed else 0
