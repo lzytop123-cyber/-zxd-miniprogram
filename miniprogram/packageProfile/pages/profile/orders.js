@@ -169,6 +169,7 @@ Page({
     }
     try {
       await auth.waitForLogin()
+      await this.confirmPendingPayment()
       await this.loadOrders({ force: true })
     } catch (e) {
       this.setData({
@@ -189,6 +190,21 @@ Page({
 
   retryLoad() {
     return this.bootstrap()
+  },
+
+  // 支付页未等到到账确认的订单，进入列表时再核对一次
+  confirmPendingPayment() {
+    const id = Number(wx.getStorageSync('pay_confirming_id'))
+    if (!id) return Promise.resolve()
+    return request({ url: `/reservation/${id}/confirm-pay`, method: 'POST', silent: true })
+      .then(() => {
+        wx.removeStorageSync('pay_confirming_id')
+        invalidateCache('/reservation/')
+      })
+      .catch((err) => {
+        // 已有明确结果（座位冲突退款、订单不存在）时不再重复核对
+        if (err && [404, 409].includes(err.statusCode)) wx.removeStorageSync('pay_confirming_id')
+      })
   },
 
   loadOrders() {
@@ -278,18 +294,23 @@ Page({
         if (!res.confirm) return
         wx.showLoading({ title: '处理中...' })
         request({ url: `/reservation/${id}/cancel`, method: 'POST' })
-          .then(() => {
+          .then((result) => {
             wx.hideLoading()
             invalidateCache('/reservation/active/list')
             invalidateCache('/user/wallet')
             invalidateCache('/user/cards')
             invalidateCache('/user/profile')
             invalidateCache('/user/coupons')
-            wx.showToast({ title: '已取消并退回', icon: 'success' })
+            const pending = !!(result && result.refund_pending)
+            wx.showToast({
+              title: pending ? '已取消，退款处理中' : '已取消并退回',
+              icon: pending ? 'none' : 'success',
+            })
             this.loadOrders({ force: true })
           })
           .catch(() => {
             wx.hideLoading()
+            this.loadOrders({ force: true }).catch(() => {})
           })
       },
     })

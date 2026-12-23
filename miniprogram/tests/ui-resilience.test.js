@@ -67,6 +67,7 @@ function contrastRatio(foreground, background) {
 
 function orderStubs(request) {
   return {
+    '../../utils/routes': {},
     '../../utils/request': { request, formatRequestError: (error) => error.message, invalidateCache() {} },
     '../../utils/seat-layout': { getLayout: () => ({ seatDisplay: () => ({ mapLabel: '08', zoneName: '标准区' }) }) },
     '../../utils/cardDisplay': {

@@ -570,7 +570,7 @@ async function forceCheckoutActiveSeat() {
   if (!seat?.info || forcingCheckout.value) return
   try {
     await ElMessageBox.confirm(
-      `确定将座位 ${seat.seat_code}（${seat.info.user}）强制离座并结束该订单吗？`,
+      `确定将座位 ${seat.seat_code}（${seat.info.user}）强制离座并结束该订单吗？整笔预约会立即结束，剩余时间（含跨天套餐的剩余天数）作废，不退款也不退卡。`,
       '强制离座',
       { type: 'warning', confirmButtonText: '确认离座', cancelButtonText: '取消' },
     )

@@ -1220,13 +1220,22 @@ async function cancelOrder(row: any) {
   const storeId = filters.store_id
   await ElMessageBox.confirm(`「${reservationStoreName(row)}」${msg}`, '取消订单', { type: 'warning' })
   if (storeId !== filters.store_id) return
-  await http.post(`/admin/reservations/${row.id}/cancel`)
-  ElMessage.success('已取消')
+  try {
+    await http.post(`/admin/reservations/${row.id}/cancel`)
+    ElMessage.success('已取消')
+  } catch (e: any) {
+    // 微信退款处理中时订单已取消，仍需刷新列表
+    ElMessage.warning(e?.response?.data?.detail || e?.message || '取消失败')
+  }
   load()
 }
 
 async function forceCheckout(row: any) {
-  await ElMessageBox.confirm(`确定强制结束订单 ${row.order_no} 吗？`, '强制离座', { type: 'warning' })
+  await ElMessageBox.confirm(
+    `确定强制结束订单 ${row.order_no} 吗？整笔预约会立即结束，到 ${formatTime(row.end_time)} 的剩余时间作废，不退款也不退卡。`,
+    '强制离座',
+    { type: 'warning' },
+  )
   const res = await http.post(`/admin/reservations/${row.id}/force-checkout`)
   ElMessage.success(res.message || '已离座')
   load()

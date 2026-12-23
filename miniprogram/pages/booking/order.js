@@ -1,4 +1,5 @@
 const { request, formatRequestError, invalidateCache } = require('../../utils/request')
+const routes = require('../../utils/routes')
 const { getLayout } = require('../../utils/seat-layout')
 const { dailyPassDays, isOfficeNightMonthlyCard, OFFICE_NIGHT_BOOKING_HINT, cardValidUntil, withinCardValidity, weeklyPassDays, monthlyPassDays, quarterlyPassDays, officeNightPassDays } = require('../../utils/cardDisplay')
 const { completeWechatPay, ensureReservationPaid, isPayCancelled, isPayBanned, formatWechatPayFailContent } = require('../../utils/pay')
@@ -571,6 +572,8 @@ Page({
     }
     this._submitting = true
     this._payCompleted = false
+    // 微信已扣款但服务端尚未确认时，绝不能取消订单
+    let wechatCharged = false
     this.setData({ submitting: true })
     wx.showLoading({ title: '提交中', mask: true })
     try {
@@ -632,6 +635,7 @@ Page({
             amount: this.data.finalPrice,
           }
         )
+        wechatCharged = !!payRes.wechat_pay
         await ensureReservationPaid(created.id, payRes.wechat_pay)
       } else if (this.data.payType === 'period_card') {
         const paid = await request({
@@ -674,7 +678,18 @@ Page({
         } catch (_) {
           // ignore
         }
-        if (!paidOnServer) {
+        if (!paidOnServer && wechatCharged) {
+          this._payCompleted = true
+          invalidateCache('/reservation/')
+          wx.setStorageSync('pay_confirming_id', this.data.reservationId)
+          wx.showModal({
+            title: '正在确认支付结果',
+            content: '微信支付已提交，到账确认稍有延迟，订单已为你保留，请勿重复支付。可在「我的订单」查看结果。',
+            showCancel: false,
+            confirmText: '查看订单',
+            complete: () => wx.redirectTo({ url: routes.profileOrders }),
+          })
+        } else if (!paidOnServer) {
           if (!this._isExistingOrder) {
             request({
               url: `/reservation/${this.data.reservationId}/cancel`,

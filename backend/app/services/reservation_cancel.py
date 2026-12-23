@@ -17,6 +17,13 @@ logger = logging.getLogger(__name__)
 REFUND_PENDING = "微信退款尚未确认，等待重试或人工核对"
 
 
+class RefundPendingError(HTTPException):
+    """预约已取消，但微信尚未返回退款成功（退款单可能处理中，由定时任务继续核对）。"""
+
+    def __init__(self):
+        super().__init__(status_code=503, detail="预约已取消，退款处理中，系统会自动核对结果")
+
+
 def _refund_extension(db: Session, reservation: Reservation, user: User | None, amount: Decimal) -> None:
     if amount > 0:
         add_wallet_log(db, user, "refund", amount, f"续时退款-{reservation.order_no}", reservation.order_no)
@@ -82,7 +89,7 @@ def cancel_reservation(db: Session, reservation: Reservation, user: User | None,
             except Exception:
                 logger.exception("reservation refund pending order_no=%s", reservation.order_no)
         if not confirmed:
-            raise HTTPException(status_code=503, detail="预约已取消，退款结果待确认，可稍后重试")
+            raise RefundPendingError()
         db.refresh(reservation, with_for_update=True)
         if reservation.pay_status == 2:
             # 等待微信期间另一个取消请求已完成退款，避免重复退回续时余额

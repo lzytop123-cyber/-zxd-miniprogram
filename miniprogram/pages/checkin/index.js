@@ -101,6 +101,16 @@ function canChangeSeatFor(reservation, now = new Date()) {
   return parseTime(reservation.end_time) > now
 }
 
+// 离座会结束整笔预约，跨天套餐须说明剩余天数作废
+function checkoutWarning(reservation) {
+  const day = (v) => String(v || '').replace('T', ' ').slice(0, 10)
+  const endDay = day(reservation.end_time)
+  if (endDay && endDay !== day(reservation.start_time)) {
+    return `离座会结束整笔预约，座位立即释放，到 ${endDay} 的剩余天数全部作废，不退款也不退卡。只是临时外出或今天先走，请不要点离座。`
+  }
+  return '离座后本次预约立即结束，剩余时间作废且不退款。确定提前离座？'
+}
+
 Page({
   data: {
     pageLoading: true,
@@ -637,8 +647,9 @@ Page({
     }
     wx.showModal({
       title: '提前离座',
-      content: '确定提前离座？',
-      confirmColor: '#2D6A4F',
+      content: checkoutWarning(reservation),
+      confirmText: '结束预约',
+      confirmColor: '#E07A5F',
       success: (res) => {
         if (!res.confirm || this._checkingOut) return
         this._checkingOut = true

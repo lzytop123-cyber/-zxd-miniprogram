@@ -1,16 +1,19 @@
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from uuid import uuid4
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from app.core.config import settings
-from app.core.redis_client import MemoryRedis
+from app.core.redis_client import MemoryRedis, cache_delete, cache_get, cache_set
 from app.db.session import SessionLocal
-from app.models import BleBatteryAlert, BleLock, Reservation
+from app.models import BleBatteryAlert, BleLock, PayType, Reservation, User
 from app.services.booking import auto_checkin_due_batch, finalize_expired_reservation
 from app.services.coupon_service import refund_coupon_for_reservation
+from app.services.reservation_cancel import REFUND_PENDING, RefundPendingError, cancel_reservation
+from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
 
 logger = logging.getLogger(__name__)
 
@@ -38,25 +41,97 @@ return 0
 """
 
 
+def _settle_paid_before_cancel(db, order: Reservation, now: datetime) -> bool:
+    """取消超时订单前向微信核对；已付款则入账。返回 True 表示本轮不应取消。"""
+    if order.pay_type != PayType.wechat or not order.pay_mchid:
+        return False
+    try:
+        account = resolve_account_for_mchid(db, order.pay_mchid)
+        query = WechatPayService.query_order(order.order_no, pay_account=account)
+    except Exception:
+        logger.exception("unpaid order query failed order_no=%s", order.order_no)
+        # 微信暂时查不到结果时先保留，超过一小时仍无法核对再释放座位
+        return order.created_at > now - timedelta(hours=1)
+    state = (query or {}).get("trade_state")
+    if state == "USERPAYING":
+        return True
+    if state != "SUCCESS":
+        return False
+    from app.api.routes.payment import complete_reservation_wechat_payment
+
+    outcome = asyncio.run(complete_reservation_wechat_payment(
+        db, order, attach=query.get("attach"), paid_fen=query.get("amount_total"),
+        success_time=query.get("success_time"),
+    ))
+    logger.info("unpaid order settled order_no=%s outcome=%s", order.order_no, outcome)
+    return True
+
+
 def cancel_unpaid_orders():
     db = SessionLocal()
     try:
-        cutoff = datetime.now() - timedelta(minutes=15)
-        rows = db.scalars(
-            select(Reservation).where(
+        now = datetime.now()
+        ids = db.scalars(
+            select(Reservation.id).where(
                 Reservation.pay_status == 0,
                 Reservation.status == 0,
-                Reservation.created_at < cutoff,
+                Reservation.created_at < now - timedelta(minutes=15),
             )
         ).all()
-        for r in rows:
-            # Payment callbacks lock the same order; re-read after acquiring it.
-            db.refresh(r, with_for_update=True)
-            if r.pay_status != 0 or r.status != 0:
+        for order_id in ids:
+            try:
+                r = db.get(Reservation, order_id)
+                if r is None or _settle_paid_before_cancel(db, r, now):
+                    db.commit()
+                    continue
+                # Payment callbacks lock the same order; re-read after acquiring it.
+                db.commit()
+                db.refresh(r, with_for_update=True)
+                if r.pay_status == 0 and r.status == 0:
+                    r.status = 3
+                    refund_coupon_for_reservation(db, r)
+                db.commit()
+            except Exception:
+                db.rollback()
+                logger.exception("cancel unpaid order failed id=%s", order_id)
+    finally:
+        db.close()
+
+
+def settle_pending_refunds():
+    """核对已取消但微信尚未确认的退款；同一退款单号重复提交不会重复退款。"""
+    db = SessionLocal()
+    try:
+        ids = db.scalars(
+            select(Reservation.id).where(
+                Reservation.status == 3,
+                Reservation.pay_type == PayType.wechat,
+                Reservation.refund_remark == REFUND_PENDING,
+                or_(
+                    Reservation.pay_status == 1,
+                    and_(Reservation.pay_status == 0, Reservation.paid_at.is_not(None)),
+                ),
+            )
+        ).all()
+        now = datetime.now().timestamp()
+        for order_id in ids:
+            # 逐次拉长核对间隔（5 分钟起，最长 6 小时），避免异常退款单频繁请求微信
+            key = f"refund_poll:{order_id}"
+            state = cache_get(key) or {"count": 0, "next": 0}
+            if state["next"] > now:
                 continue
-            r.status = 3
-            refund_coupon_for_reservation(db, r)
-        db.commit()
+            try:
+                r = db.get(Reservation, order_id)
+                if r is None:
+                    continue
+                cancel_reservation(db, r, db.get(User, r.user_id), "预约取消退款")
+                cache_delete(key)
+            except Exception as exc:
+                db.rollback()
+                if not isinstance(exc, RefundPendingError):
+                    logger.exception("pending refund check failed id=%s", order_id)
+                delay = min(300 * 2 ** min(state["count"], 7), 6 * 3600)
+                cache_set(key, {"count": state["count"] + 1, "next": now + delay - 30}, 2 * 86400)
     finally:
         db.close()
 
@@ -218,6 +293,7 @@ def start_scheduler():
     scheduler = BackgroundScheduler()
     scheduler.add_job(_maintain_leadership, "interval", seconds=30)
     scheduler.add_job(_run_as_leader, "interval", args=[cancel_unpaid_orders], minutes=5)
+    scheduler.add_job(_run_as_leader, "interval", args=[settle_pending_refunds], minutes=5)
     scheduler.add_job(_run_as_leader, "interval", args=[expire_finished_orders], minutes=5)
     scheduler.add_job(_run_as_leader, "interval", args=[auto_checkin_due_orders], minutes=1)
     scheduler.add_job(_run_as_leader, "interval", args=[remind_expiring_reservations_job], minutes=2)
