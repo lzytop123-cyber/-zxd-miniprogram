@@ -1029,8 +1029,13 @@ def issue_period_card_from_pricing(
 
 def fulfill_card_purchase(db: Session, order, *, success_time: str | None = None) -> PeriodCard:
     """支付成功后发卡（幂等）。优先按 package_id 发卡，兼容旧 pricing_rule_id 订单。"""
+    # 微信回调与客户端主动确认可能同时到达：锁定订单并重读，后到者直接返回已发的卡。
+    db.refresh(order, with_for_update=True)
     if order.period_card_id:
-        card = db.get(PeriodCard, order.period_card_id)
+        # 加锁读取，避免 MySQL 可重复读快照看不到另一请求刚提交的卡而重复发卡
+        card = db.scalar(
+            select(PeriodCard).where(PeriodCard.id == order.period_card_id).with_for_update()
+        )
         if card:
             return card
 

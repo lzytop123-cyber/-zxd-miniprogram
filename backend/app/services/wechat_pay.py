@@ -146,9 +146,10 @@ def _parse_notify_resource(result: dict) -> dict | None:
     if trade_state != "SUCCESS" and result.get("event_type") != "TRANSACTION.SUCCESS":
         return None
     amount = resource.get("amount") or {}
-    amount_total = amount.get("payer_total")
+    # 对账用订单金额 total；payer_total 是扣除微信代金券后的用户实付，可能更小。
+    amount_total = amount.get("total")
     if amount_total is None:
-        amount_total = amount.get("total")
+        amount_total = amount.get("payer_total")
     return {
         "out_trade_no": resource.get("out_trade_no"),
         "success_time": resource.get("success_time"),
@@ -253,9 +254,9 @@ class WechatPayService:
 
         data = json.loads(message)
         amount = data.get("amount") or {}
-        amount_total = amount.get("payer_total")
+        amount_total = amount.get("total")
         if amount_total is None:
-            amount_total = amount.get("total")
+            amount_total = amount.get("payer_total")
         return {
             "out_trade_no": data.get("out_trade_no"),
             "success_time": data.get("success_time"),

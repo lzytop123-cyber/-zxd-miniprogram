@@ -24,7 +24,7 @@ router = APIRouter(prefix="/payment", tags=["支付"])
 
 
 def _amount_ok(expected: Decimal | None, paid_fen) -> bool:
-    """校验微信实付金额（分）与订单金额一致；mock 或未提供金额时跳过。"""
+    """校验微信订单金额（分，含代金券抵扣部分）与本地订单金额一致；mock 或未提供金额时跳过。"""
     if paid_fen is None:
         return True
     try:

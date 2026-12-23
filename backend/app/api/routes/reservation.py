@@ -44,6 +44,7 @@ from app.services.booking import (
     seat_conflict_excluding,
     seat_options_for_change,
     validate_booking_start_advance,
+    validate_flat_price_span,
     validate_seat_for_booking,
 )
 from app.services.card_service import (
@@ -435,6 +436,12 @@ async def pay(
         )
         if not has_night_price:
             raise HTTPException(status_code=400, detail="夜读请使用晚自习月卡预约支付")
+
+    if body.pay_type != PayType.period_card:
+        try:
+            validate_flat_price_span(db, reservation)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     if body.pay_type == PayType.period_card:
         if not body.period_card_id:

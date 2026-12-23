@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -162,6 +163,36 @@ def resolve_booking_window(
     if end_time:
         return start_time, end_time
     return start_time, start_time + timedelta(hours=2)
+
+
+# 一口价套餐的默认天数；门店定价规则配置了 valid_days 时以规则为准
+FLAT_PRICE_DEFAULT_DAYS = {
+    BillType.weekly: 7,
+    BillType.monthly: 30,
+    BillType.quarterly: 90,
+    BillType.night: 30,
+}
+
+
+def validate_flat_price_span(db: Session, reservation: Reservation) -> None:
+    """按一口价付款的预约不得超过套餐天数（期限卡支付另按卡面天数校验）。"""
+    default_days = FLAT_PRICE_DEFAULT_DAYS.get(reservation.bill_type)
+    if default_days is None:
+        return
+    valid_days = db.scalar(
+        select(PricingRule.valid_days).where(
+            PricingRule.store_id == reservation.store_id,
+            PricingRule.bill_type == reservation.bill_type,
+            PricingRule.seat_type == "standard",
+            PricingRule.is_active == 1,
+        )
+    )
+    limit = valid_days or default_days
+    # 结束于次日 00:00 的夜读只算当天
+    last_day = (reservation.end_time - timedelta(microseconds=1)).date()
+    days = (last_day - reservation.start_time.date()).days + 1
+    if days > limit:
+        raise ValueError(f"该套餐最多预约连续 {limit} 天，请调整结束日期")
 
 
 def validate_seat_for_booking(db: Session, seat: Seat | None, store_id: int, start: datetime, end: datetime) -> Seat:
@@ -517,7 +548,11 @@ def add_wallet_log(
 
 def fulfill_recharge_order(db: Session, order, *, success_time: str | None = None) -> bool:
     """履约充值订单：余额入账并记流水。幂等——已支付订单不会重复入账。"""
-    if order is None or order.pay_status == 1:
+    if order is None:
+        return False
+    # 微信回调与客户端主动确认可能同时到达：锁定订单并重读后再判断是否已入账。
+    db.refresh(order, with_for_update=True)
+    if order.pay_status == 1:
         return False
     user = db.get(User, order.user_id)
     if not user:
@@ -828,6 +863,28 @@ def reservation_status_display(
     return "已结束", "预约时段已结束"
 
 
+EXTEND_REMARK_PREFIX = "预约续时"
+
+
+def extension_charges(db: Session, reservation: Reservation) -> tuple[Decimal, int]:
+    """该订单用余额续时的累计 (金额, 小时数)，取自钱包流水，历史订单同样适用。"""
+    rows = db.execute(
+        select(WalletLog.amount, WalletLog.remark).where(
+            WalletLog.user_id == reservation.user_id,
+            WalletLog.ref_order == reservation.order_no,
+            WalletLog.type == "consume",
+            WalletLog.remark.like(f"{EXTEND_REMARK_PREFIX}%"),
+        )
+    ).all()
+    amount = sum((row.amount or Decimal("0") for row in rows), Decimal("0"))
+    hours = 0
+    for row in rows:
+        matched = re.match(rf"{EXTEND_REMARK_PREFIX}(\d+)小时", row.remark or "")
+        if matched:
+            hours += int(matched.group(1))
+    return amount, hours
+
+
 def calc_extend_price(
     db: Session,
     reservation: Reservation,
@@ -871,6 +928,8 @@ def extend_reservation_with_balance(
     from app.core.redis_client import cache_delete
     from app.models import BleKey
 
+    # 与取消、重复续时互斥，防止给已取消的订单扣款
+    db.refresh(reservation, with_for_update=True)
     now = datetime.now()
     if reservation.pay_status != 1:
         raise ValueError("仅已付款订单可续时")
@@ -900,7 +959,7 @@ def extend_reservation_with_balance(
                 user,
                 "consume",
                 extra_amount,
-                f"预约续时{extra_hours}小时-{reservation.order_no}",
+                f"{EXTEND_REMARK_PREFIX}{extra_hours}小时-{reservation.order_no}",
                 reservation.order_no,
             )
         except ValueError as exc:

@@ -109,6 +109,8 @@ def totals(
 
 def sync_wechat(db: Session) -> int:
     """显式同步：只导入成功现金支付，唯一来源键保证重试/并发不重复。"""
+    from app.services.booking import extension_charges
+
     added = 0
     for model, prefix, label in (
         (Reservation, "reservation:", "预约支付"),
@@ -134,9 +136,15 @@ def sync_wechat(db: Session) -> int:
                 if existing.store_id is None and order_store:
                     existing.store_id = order_store
                 continue
+            amount = order.final_price if model is Reservation else order.amount
+            if model is Reservation:
+                # 续时用余额支付，不属于微信收款
+                amount -= extension_charges(db, order)[0]
+                if amount <= 0:
+                    continue
             row = Receipt(
                 source_key=prefix + order.order_no, channel="wechat_pay",
-                amount=order.final_price if model is Reservation else order.amount,
+                amount=amount,
                 received_on=fallback.date() if fallback else None,
                 customer=nickname or f"用户 {order.user_id}", reference=order.order_no,
                 remark=label, source_refunded=order.pay_status == 2,
