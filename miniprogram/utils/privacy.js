@@ -76,7 +76,14 @@ function showPrivacyError(err, action, options = {}) {
       },
     })
   } else {
-    wx.showToast({ title: `${action}失败，请重试`, icon: 'none' })
+    // 带上微信的原始报错，用户或审核人员截图后就能直接看出原因
+    wx.showModal({
+      title: `${action}失败`,
+      content: `请重试。如果仍不行，请截图发给店长。（${errorText(err) || '微信没有返回原因'}）`,
+      showCancel: false,
+      confirmText: '知道了',
+      confirmColor: '#2D6A4F',
+    })
   }
   return type
 }

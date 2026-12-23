@@ -115,3 +115,23 @@ test('复制失败时给出提示，不再毫无反应', () => {
   load('utils/privacy.js', wx).copyText('ABC')
   assert.equal(wx.calls.modals.length, 1)
 })
+
+test('手机系统没给相册权限时，引导去系统授权页', async () => {
+  let opened = 0
+  const wx = createWx({
+    chooseMedia(options) { options.fail({ errMsg: 'chooseMedia:fail:system permission denied' }) },
+    openAppAuthorizeSetting() { opened += 1 },
+  })
+  const { page } = avatarPage('edit', wx)
+  await page.chooseAvatarFromAlbum()
+  assert.equal(wx.calls.modals[0].confirmText, '去设置')
+  wx.calls.modals[0].success({ confirm: true })
+  assert.equal(opened, 1)
+})
+
+test('原因不明时弹窗带上微信的原始报错', async () => {
+  const wx = createWx({ chooseMedia(options) { options.fail({ errMsg: 'chooseMedia:fail internal error' }) } })
+  const { page } = avatarPage('edit', wx)
+  await page.chooseAvatarFromAlbum()
+  assert.match(wx.calls.modals[0].content, /internal error/)
+})
