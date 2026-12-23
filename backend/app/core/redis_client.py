@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from typing import Any
 
@@ -6,6 +7,7 @@ from typing import Any
 class MemoryRedis:
     def __init__(self):
         self._store: dict[str, tuple[str, float | None]] = {}
+        self._lock = threading.Lock()
 
     def get(self, key: str):
         item = self._store.get(key)
@@ -18,7 +20,7 @@ class MemoryRedis:
         return value
 
     def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
-        if nx and key in self._store:
+        if nx and self.get(key) is not None:
             return False
         expire_at = time.time() + ex if ex else None
         self._store[key] = (value, expire_at)
@@ -26,6 +28,17 @@ class MemoryRedis:
 
     def setex(self, key: str, seconds: int, value: str):
         self._store[key] = (value, time.time() + seconds)
+
+    def incr(self, key: str) -> int:
+        with self._lock:
+            count = int(self.get(key) or 0) + 1
+            expire_at = self._store[key][1] if key in self._store else None
+            self._store[key] = (str(count), expire_at)
+            return count
+
+    def expire(self, key: str, seconds: int):
+        if key in self._store:
+            self._store[key] = (self._store[key][0], time.time() + seconds)
 
     def delete(self, key: str):
         self._store.pop(key, None)
