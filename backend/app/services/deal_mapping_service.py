@@ -1,10 +1,18 @@
 import re
+from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import MeituanDealMapping, PendingDealMapping, RewardType
-from app.services.pass_days_parser import parse_pass_days_from_name
+from app.models import (
+    MeituanDealMapping,
+    MeituanOrder,
+    MeituanOrderStatus,
+    PendingDealMapping,
+    RewardType,
+)
+from app.services.pass_days_parser import _normalize_name, parse_pass_days_from_name
 from app.services.card_service import get_mapping_by_deal_id
 
 
@@ -75,64 +83,31 @@ def parse_hours_from_name(name: str | None) -> int | None:
     return None
 
 
-def sync_mapping_hours_from_title(mapping: MeituanDealMapping, ticket_name: str) -> bool:
-    """标题中的小时数变化或曾命中中文数字兜底(4小时)时，安全同步小时卡数值；不覆盖人工特设数值。"""
-    if mapping.reward_type != RewardType.hours:
-        return False
-    title = (ticket_name or "").strip()
-    if not title:
-        return False
-    new_hours = parse_hours_from_name(title)
-    if not new_hours:
-        return False
-    old_name = (mapping.deal_name or "").strip()
-    if mapping.reward_value == new_hours:
-        if not old_name:
-            mapping.deal_name = title
-            return True
-        return False
-    old_hours = parse_hours_from_name(old_name)
-    # 场景 A：商家在平台改了商品标题中的小时数（如 2小时 -> 3小时），且原配置与旧标题一致
-    if old_name != title and old_hours is not None and old_hours == mapping.reward_value:
-        mapping.deal_name = title
-        mapping.reward_value = new_hours
-        return True
-    # 场景 B：历史中文标题（如「三小时」）曾被兜底成 4 小时，按新解析结果纠偏
-    if (
-        mapping.reward_value == 4
-        and new_hours != 4
-        and (old_hours == new_hours or not old_name)
-    ):
-        if not old_name:
-            mapping.deal_name = title
-        mapping.reward_value = new_hours
-        return True
-    return False
-
-
 _GENERIC_UPSTREAM_TITLES = frozenset({"抖音团购", "美团团购"})
 
 
-def sync_mapping_from_title(mapping: MeituanDealMapping, ticket_name: str) -> bool:
-    """核销时自动刷新上游最新团购名称；小时卡同时在安全条件下同步小时数，不覆盖人工特设数值。"""
-    changed = sync_mapping_hours_from_title(mapping, ticket_name)
+def refresh_mapping_title(mapping: MeituanDealMapping, ticket_name: str) -> bool:
+    """更新团购名称，不改动权益。名称里的天数、次数等变了时标为未核对，提醒店长看一眼。"""
     title = (ticket_name or "").strip()[:200]
-    if not title:
-        return changed
     old_name = (mapping.deal_name or "").strip()
-    if old_name and title in _GENERIC_UPSTREAM_TITLES:
-        return changed
-    if old_name != title:
-        mapping.deal_name = title
-        changed = True
-    return changed
+    if not title or old_name == title or (old_name and title in _GENERIC_UPSTREAM_TITLES):
+        return False
+    if old_name and guess_reward_from_name(old_name) != guess_reward_from_name(title):
+        mapping.confirmed_at = None
+    mapping.deal_name = title
+    return True
 
 
-def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
-    """根据团购名称推断权益类型（供后台待配置项及新团购自动建映射参考）。"""
-    if not name:
-        return RewardType.hours, 4
-    norm = name.replace(" ", "").replace("　", "")
+# 赠送、任选、周年等写法里的数字不是卡的天数，交给店长填
+_AMBIGUOUS_NAME = re.compile(r"[赠送]|加\d|天内|周年|半日|半天")
+
+
+def guess_reward_from_name(name: str | None) -> tuple[RewardType, int] | None:
+    """按团购名称识别权益，只用来给店长预填和提示，不能直接用来发卡。认不准时返回 None。"""
+    norm = (name or "").replace(" ", "").replace("　", "")
+    # 「90天内有效」说的是券的有效期，不影响识别
+    if not norm or _AMBIGUOUS_NAME.search(re.sub(r"\d+天内(?:有效|可用|兑|使用|核销)", "", norm)):
+        return None
     pass_days = parse_pass_days_from_name(name)
     if "季卡" in norm or "季度卡" in norm:
         return RewardType.quarter_pass, pass_days or 90
@@ -155,10 +130,10 @@ def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
     session_match = re.search(r"(\d+)次", norm)
     if session_match:
         return RewardType.session, int(session_match.group(1))
-    if "次卡" in norm:
-        cn_sess = re.search(r"([一二两三四五六七八九十百]+)次卡", norm)
-        sess_val = _parse_cn_number(cn_sess.group(1)) if cn_sess else None
-        return RewardType.session, sess_val or 10
+    cn_sess = re.search(r"([一二两三四五六七八九十百]+)次卡", norm)
+    sess_val = _parse_cn_number(cn_sess.group(1)) if cn_sess else None
+    if sess_val:
+        return RewardType.session, sess_val
     parsed_hours = parse_hours_from_name(name)
     if parsed_hours:
         return RewardType.hours, parsed_hours
@@ -170,9 +145,7 @@ def guess_reward_from_name(name: str) -> tuple[RewardType, int]:
         if pass_days >= 7:
             return RewardType.week_pass, pass_days
         return RewardType.day_pass, pass_days
-    if "小时" in norm:
-        return RewardType.hours, 4
-    return RewardType.day_pass, 1
+    return None
 
 
 def guess_limit_per_user_from_name(name: str) -> int:
@@ -187,32 +160,116 @@ def guess_limit_per_user_from_name(name: str) -> int:
     return 0
 
 
-def mapping_limit_per_user(mapping: MeituanDealMapping | None, deal_name: str = "") -> int:
-    """映射表优先；未配置时用商品名启发式。"""
-    if mapping is not None:
-        flagged = int(getattr(mapping, "limit_per_user", 0) or 0)
-        if flagged > 0:
-            return flagged
-    return guess_limit_per_user_from_name(deal_name or (mapping.deal_name if mapping else "") or "")
+def mapping_limit_per_user(mapping: MeituanDealMapping, deal_name: str = "") -> int:
+    """店长核对过的以映射为准；没核对过的旧映射仍用商品名兜底。"""
+    flagged = int(mapping.limit_per_user or 0)
+    if flagged > 0 or mapping.confirmed_at:
+        return flagged
+    return guess_limit_per_user_from_name(deal_name or mapping.deal_name or "")
 
 
-def user_redeemed_deal_count(db: Session, user_id: int, deal_id: str) -> int:
-    """该用户对该 deal_id 已成功核销次数。"""
-    if not deal_id:
+def user_redeemed_deal_count(db: Session, user_id: int, deal_ids: list[str | None]) -> int:
+    """该用户已成功核销这个团购的次数；换过通道的团购要带上旧 deal_id。"""
+    ids = [d for d in deal_ids if d]
+    if not ids:
         return 0
-    from app.models import MeituanOrder, MeituanOrderStatus
-    from sqlalchemy import func
-
     return (
         db.scalar(
             select(func.count()).where(
                 MeituanOrder.user_id == user_id,
-                MeituanOrder.meituan_deal_id == deal_id,
+                MeituanOrder.meituan_deal_id.in_(ids),
                 MeituanOrder.status == MeituanOrderStatus.verified,
             )
         )
         or 0
     )
+
+
+def configured_mapping(db: Session, *, platform: int, deal_id: str, store_id: int) -> MeituanDealMapping | None:
+    """本店能用的映射：本店专属或全门店通用。"""
+    mapping = get_mapping_by_deal_id(db, deal_id, store_id=store_id, platform=platform)
+    return mapping if mapping and mapping.store_id in (None, store_id) else None
+
+
+def ticket_group_id(ticket_data: dict | None) -> str | None:
+    """验券结果里比 deal_id 高一级的编号：美团的团购 ID、抖音的商品 ID。"""
+    data = ticket_data or {}
+    return str(data.get("dealGroupId") or data.get("product_id") or "").strip() or None
+
+
+def adopt_group_mapping(
+    db: Session, *, platform: int, store_id: int, deal_id: str, group_id: str | None, title: str
+) -> MeituanDealMapping | None:
+    """店长提前建卡时填的可能是商家后台显示的上一级编号，验券返回的却是套餐编号。
+
+    第一次遇到时把映射换成实际编号，不提交事务。一个团购可能有几个套餐，下面几种情况不自动沿用，
+    留给店长确认：映射没核对过、原编号已经实际兑换过、名称里的权益与建卡时不一致。
+    """
+    if not group_id or group_id == deal_id:
+        return None
+    mapping = configured_mapping(db, platform=platform, deal_id=group_id, store_id=store_id)
+    if mapping is None or not mapping.confirmed_at:
+        return None
+    used = db.scalar(
+        select(MeituanOrder.id).where(MeituanOrder.meituan_deal_id == group_id).limit(1)
+    )
+    expected = (None, (mapping.reward_type, mapping.reward_value), guess_reward_from_name(mapping.deal_name))
+    if used or guess_reward_from_name(title) not in expected:
+        return None
+    mapping.previous_deal_id = group_id
+    mapping.deal_id = deal_id
+    db.flush()
+    return mapping
+
+
+def _prefill(db: Session, *, platform: int, deal_id: str, group_id: str | None, title: str) -> dict:
+    """给待确认团购预填权益：优先沿用现有映射，其次按名称识别，都不行就留空。"""
+    rows = db.scalars(
+        select(MeituanDealMapping).where(
+            MeituanDealMapping.platform == platform, MeituanDealMapping.is_active == 1
+        )
+    ).all()
+    name = _normalize_name(title)
+    # 依次比对：别的门店配过同一个团购；换通道后编号不同，但团购组 ID 或名称相同
+    for same_deal in (
+        lambda m: m.deal_id == deal_id,
+        lambda m: group_id and m.deal_id == group_id,
+        lambda m: name and _normalize_name(m.deal_name) == name,
+    ):
+        matches = [m for m in rows if same_deal(m)]
+        if matches:
+            break
+    if matches and len({(m.reward_type, m.reward_value) for m in matches}) == 1:
+        found = matches[0]
+        return {
+            "suggested_reward_type": found.reward_type,
+            "suggested_reward_value": found.reward_value,
+            "suggestion_from": "existing",
+            "previous_deal_id": found.deal_id,
+        }
+    guess = guess_reward_from_name(title)
+    return {
+        "suggested_reward_type": guess[0] if guess else None,
+        "suggested_reward_value": guess[1] if guess else None,
+        "suggestion_from": "name" if guess else None,
+        "previous_deal_id": None,
+    }
+
+
+def pending_store_filter(store_id: int):
+    """本店的待确认项；store_id 为空的是旧版留下的，不分门店。"""
+    return or_(PendingDealMapping.store_id == store_id, PendingDealMapping.store_id.is_(None))
+
+
+def count_pending_deals(db: Session, store_id: int | None = None) -> int:
+    """待确认的团购数；同一个团购在几家店都待确认时只算一个。"""
+    query = select(PendingDealMapping.platform, PendingDealMapping.deal_id).where(
+        PendingDealMapping.status == "pending"
+    )
+    if store_id:
+        query = query.where(pending_store_filter(store_id))
+    return db.scalar(select(func.count()).select_from(query.distinct().subquery())) or 0
+
 
 def record_pending_deal(
     db: Session,
@@ -220,99 +277,102 @@ def record_pending_deal(
     deal_id: str,
     deal_name: str,
     platform: int,
-    coupon_code: str,
+    store_id: int,
+    group_id: str | None = None,
+    price=None,
+    coupon_code: str | None = None,
     ticket_data: dict | None = None,
-) -> None:
-    """兑换缺映射时记录待配置 dealId（不核销券）。"""
-    if get_mapping_by_deal_id(db, deal_id):
-        return
+) -> PendingDealMapping | None:
+    """登记本店一个等店长确认的团购，不提交事务。
 
-    reward_type, reward_value = guess_reward_from_name(deal_name)
+    coupon_code 不为空表示有顾客正在兑换：即使店长忽略过这个团购也重新列出来。
+    """
     row = db.scalar(
-        select(PendingDealMapping).where(
+        select(PendingDealMapping)
+        .where(
             PendingDealMapping.deal_id == deal_id,
-            PendingDealMapping.status == "pending",
+            PendingDealMapping.platform == platform,
+            PendingDealMapping.status.in_(["pending", "dismissed"]),
+            pending_store_filter(store_id),
         )
+        .order_by(PendingDealMapping.status.desc(), PendingDealMapping.id)
     )
-    if row:
-        row.deal_name = deal_name or row.deal_name
-        row.last_coupon_code = coupon_code
+    if row is not None and row.status == "dismissed" and not coupon_code:
+        return None
+    if row is None:
+        row = PendingDealMapping(deal_id=deal_id, platform=platform, store_id=store_id, hit_count=0)
+        db.add(row)
+    row.status = "pending"
+    title = (deal_name or "").strip()[:200]
+    if title and not (row.deal_name and title in _GENERIC_UPSTREAM_TITLES):
+        row.deal_name = title
+    for key, value in _prefill(
+        db, platform=platform, deal_id=deal_id, group_id=group_id, title=row.deal_name or ""
+    ).items():
+        setattr(row, key, value)
+    if price is not None:
+        row.price = Decimal(str(price))
+    if coupon_code:
+        row.last_coupon_code = coupon_code[:50]
         row.hit_count = (row.hit_count or 0) + 1
-        row.ticket_snapshot = ticket_data or row.ticket_snapshot
-        row.suggested_reward_type = reward_type
-        row.suggested_reward_value = reward_value
-    else:
-        db.add(
-            PendingDealMapping(
-                deal_id=deal_id,
-                deal_name=deal_name,
-                platform=platform,
-                last_coupon_code=coupon_code,
-                ticket_snapshot=ticket_data,
-                suggested_reward_type=reward_type,
-                suggested_reward_value=reward_value,
-                hit_count=1,
-                status="pending",
-            )
-        )
-    db.commit()
+    if ticket_data:
+        row.ticket_snapshot = ticket_data
+    db.flush()
+    return row
 
 
 def resolve_pending_deal(
     db: Session,
-    pending_id: int,
+    pending: PendingDealMapping,
     *,
     store_id: int | None,
     reward_type: RewardType,
-    reward_value: int | None,
+    reward_value: int,
+    limit_per_user: int,
     deal_name: str | None = None,
 ) -> MeituanDealMapping:
-    pending = db.get(PendingDealMapping, pending_id)
-    if not pending or pending.status != "pending":
-        raise ValueError("待配置项不存在或已处理")
-
-    store_filter = (
-        MeituanDealMapping.store_id == store_id
-        if store_id is not None
-        else MeituanDealMapping.store_id.is_(None)
-    )
-    existing = db.scalar(
+    """按店长确认的权益生成（或更新）映射，不提交事务。"""
+    mapping = db.scalar(
         select(MeituanDealMapping).where(
             MeituanDealMapping.deal_id == pending.deal_id,
-            store_filter,
+            MeituanDealMapping.platform == (pending.platform or 1),
             MeituanDealMapping.is_active == 1,
+            MeituanDealMapping.store_id == store_id
+            if store_id is not None
+            else MeituanDealMapping.store_id.is_(None),
         )
     )
-    if existing:
-        pending.status = "resolved"
-        db.commit()
-        return existing
-
-    mapping = MeituanDealMapping(
-        store_id=store_id,
-        deal_id=pending.deal_id,
-        deal_name=deal_name or pending.deal_name,
-        reward_type=reward_type,
-        reward_value=reward_value,
-        platform=pending.platform or 1,
-        is_active=1,
-        limit_per_user=guess_limit_per_user_from_name(deal_name or pending.deal_name or ""),
-    )
-    db.add(mapping)
-    pending.status = "resolved"
-    db.commit()
-    db.refresh(mapping)
+    if mapping is None:
+        mapping = MeituanDealMapping(
+            store_id=store_id, deal_id=pending.deal_id, platform=pending.platform or 1, is_active=1
+        )
+        db.add(mapping)
+    mapping.deal_name = (deal_name or pending.deal_name or "")[:200] or None
+    mapping.reward_type = reward_type
+    mapping.reward_value = reward_value
+    mapping.limit_per_user = limit_per_user
+    mapping.confirmed_at = datetime.now()
+    if pending.previous_deal_id and pending.previous_deal_id != pending.deal_id:
+        mapping.previous_deal_id = pending.previous_deal_id
+        previous = get_mapping_by_deal_id(
+            db, pending.previous_deal_id, store_id=store_id, platform=pending.platform or 1
+        )
+        if previous and previous.reward_type == reward_type:
+            # 晚自习卡的可用时段跟着旧映射走
+            mapping.night_start, mapping.night_end = previous.night_start, previous.night_end
+    mark_pending_resolved(db, platform=pending.platform or 1, deal_id=pending.deal_id, store_id=store_id)
+    db.flush()
     return mapping
 
 
-def mark_pending_resolved_by_deal_id(db: Session, deal_id: str) -> None:
-    rows = db.scalars(
-        select(PendingDealMapping).where(
-            PendingDealMapping.deal_id == str(deal_id),
-            PendingDealMapping.status == "pending",
-        )
-    ).all()
-    for row in rows:
+def mark_pending_resolved(db: Session, *, platform: int, deal_id: str, store_id: int | None) -> None:
+    """映射生效后清掉对应的待确认项；只给一家店配置时，其他店的待确认项保留。"""
+    query = select(PendingDealMapping).where(
+        PendingDealMapping.deal_id == str(deal_id),
+        PendingDealMapping.platform == platform,
+        PendingDealMapping.status == "pending",
+    )
+    if store_id is not None:
+        query = query.where(pending_store_filter(store_id))
+    for row in db.scalars(query).all():
         row.status = "resolved"
-    if rows:
-        db.commit()

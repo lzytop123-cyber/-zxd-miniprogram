@@ -26,7 +26,6 @@ from app.models import (
     BillType,
     CardType,
     PayType,
-    PendingDealMapping,
     PeriodCard,
     PricingRule,
     Reservation,
@@ -51,6 +50,7 @@ _BILL_LABELS: dict = {
 from app.schemas.common import PageResult, ResponseModel
 from app.services.admin_audit import log_admin_action
 from app.services.csv_export import export_reservations_csv, export_study_stats_csv, export_wallet_logs_csv
+from app.services.deal_mapping_service import count_pending_deals
 from app.services.deal_template_service import import_deal_templates, list_deal_templates
 from app.services.points import adjust_points
 from app.core.static_url import public_static_url
@@ -196,10 +196,7 @@ def admin_stats_todos(
     if sid:
         unpaid_q.append(Reservation.store_id == sid)
     unpaid_count = db.scalar(select(func.count()).where(*unpaid_q)) or 0
-    # pending_deal_mapping 无 store_id，仍返回全局待配置数
-    pending_deals = db.scalar(
-        select(func.count()).where(PendingDealMapping.status == "pending")
-    ) or 0
+    pending_deals = count_pending_deals(db, sid)
     from app.models import BleBatteryAlert, BleLock
 
     low_q = [BleBatteryAlert.is_read == 0]

@@ -20,6 +20,8 @@ from app.services.reservation_cancel import (
     cancel_reservation,
     refund_account,
 )
+from app.services.deal_sync import sync_all_deals
+from app.services.waiting_redemption import redeem_waiting
 from app.services.wechat_pay import WechatPayService, resolve_account_for_mchid
 
 logger = logging.getLogger(__name__)
@@ -316,6 +318,8 @@ def start_scheduler():
     scheduler.add_job(_run_as_leader, "interval", args=[remind_expiring_reservations_job], minutes=2)
     scheduler.add_job(_run_as_leader, "interval", args=[check_ble_battery], hours=1)
     scheduler.add_job(_run_as_leader, "interval", args=[health_alert_job], minutes=5)
+    scheduler.add_job(_run_as_leader, "interval", args=[sync_all_deals], hours=2)
+    scheduler.add_job(_run_as_leader, "interval", args=[redeem_waiting], minutes=5)
     scheduler.add_job(_run_as_leader, "cron", args=[remind_card_expire_job], hour=10, minute=0)
     scheduler.start()
     _scheduler = scheduler

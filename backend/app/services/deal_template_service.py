@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.data.deal_templates import DEAL_MAPPING_TEMPLATES
 from app.models import MeituanDealMapping, Store
+from app.services.deal_mapping_service import mark_pending_resolved
 
 
 def list_deal_templates() -> list[dict]:
@@ -56,6 +59,7 @@ def import_deal_templates(
                 row.night_end = ne
                 row.platform = platform
                 row.is_active = 1
+                row.confirmed_at = datetime.now()
                 updated += 1
             else:
                 skipped += 1
@@ -71,7 +75,9 @@ def import_deal_templates(
                 night_end=ne,
                 platform=platform,
                 is_active=1,
+                confirmed_at=datetime.now(),
             )
         )
+        mark_pending_resolved(db, platform=platform, deal_id=deal_id, store_id=store_id)
         added += 1
     return {"added": added, "updated": updated, "skipped": skipped, "total_templates": len(DEAL_MAPPING_TEMPLATES)}

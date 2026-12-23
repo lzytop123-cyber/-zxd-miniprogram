@@ -34,7 +34,7 @@
         </el-col>
         <el-col :span="8">
           <div class="todo-item">
-            <div class="todo-label">待配置团购</div>
+            <div class="todo-label">待设置团购</div>
             <div class="todo-val">{{ opsTodos.pending_deal_mappings || 0 }}</div>
           </div>
         </el-col>

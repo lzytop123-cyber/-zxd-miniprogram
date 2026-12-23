@@ -23,8 +23,8 @@ from app.core.worker_route import in_worker
 from app.db.session import Base
 from app.main import app
 from app.models import (
-    AdminOperationLog, AdminUser, BillType, BleLock, DoorLog, MeituanOrder, MeituanOrderStatus, PayType,
-    PeriodCard, Reservation, Seat, Store, User, Zone,
+    AdminOperationLog, AdminUser, BillType, BleLock, DoorLog, MeituanDealMapping, MeituanOrder,
+    MeituanOrderStatus, PayType, PeriodCard, Reservation, RewardType, Seat, Store, User, Zone,
 )
 from app.services import platform_receipts, receipts, seat_lock
 from app.services.reservation_cancel import LEGACY_REFUND_PENDING, REFUND_PENDING
@@ -217,17 +217,27 @@ def _exchange(env, user=0, code="100000000001", prepare=None, consume=None):
             return exc.status_code, consume.await_count
 
 
+@pytest.fixture()
+def deal(env):
+    """店长已确认过权益的团购。"""
+    env[0].add(MeituanDealMapping(
+        deal_id="900001", deal_name="测试4小时畅学券", platform=1, is_active=1,
+        reward_type=RewardType.hours, reward_value=4, confirmed_at=datetime.now(),
+    ))
+    env[0].commit()
+
+
 def _state(env):
     db = env[0]
     return db.scalar(select(MeituanOrder.status)), db.scalar(select(func.count(PeriodCard.id)))
 
 
-def test_consume_timeout_is_confirmed_in_the_same_request(env):
+def test_consume_timeout_is_confirmed_in_the_same_request(env, deal):
     assert _exchange(env, prepare=[(PREPARED, None), USED], consume=[httpx.ReadTimeout("t")]) == (200, 1)
     assert _state(env) == (MeituanOrderStatus.verified, 1)
 
 
-def test_unconfirmed_consume_is_kept_and_recovered_on_retry(env):
+def test_unconfirmed_consume_is_kept_and_recovered_on_retry(env, deal):
     down = httpx.ConnectError("断网")
     assert _exchange(env, prepare=[(PREPARED, None), down], consume=[httpx.ReadTimeout("t")]) == (503, 1)
     assert _state(env) == (MeituanOrderStatus.pending, 0)
@@ -238,7 +248,7 @@ def test_unconfirmed_consume_is_kept_and_recovered_on_retry(env):
     assert _state(env)[1] == 1
 
 
-def test_unconfirmed_consume_that_never_happened_is_consumed_once(env):
+def test_unconfirmed_consume_that_never_happened_is_consumed_once(env, deal):
     broken_json = httpx.Response(502, text="<html>").json
     prepared = (PREPARED, None)
 
@@ -250,7 +260,7 @@ def test_unconfirmed_consume_that_never_happened_is_consumed_once(env):
     assert _state(env) == (MeituanOrderStatus.verified, 1)
 
 
-def test_rejected_consume_leaves_no_record(env):
+def test_rejected_consume_leaves_no_record(env, deal):
     assert _exchange(env, consume=[ValueError("核销失败")]) == (400, 1)
     assert _state(env) == (None, 0)
     assert _exchange(env, prepare=[USED]) == (400, 0), "没有未确认记录时，已用过的券不能补发"

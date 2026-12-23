@@ -15,6 +15,8 @@
       </view>
       <view class="info" wx:if="{{item.validityText}}">{{item.validityText}}</view>
       <view class="info" wx:if="{{item.status === 'pending'}}">平台还没返回核销结果，请过几分钟用同一个券码再兑换一次</view>
+      <view class="info" wx:if="{{item.status === 'waiting'}}">店长确认后会自动兑换，卡会放进你的卡包，不用重复提交</view>
+      <view class="info" wx:if="{{item.message && item.status !== 'waiting'}}">{{item.message}}</view>
       <view class="info">券码 {{item.coupon_code}}</view>
       <view class="info" wx:if="{{item.verified_at}}">{{item.verified_at}}</view>
     </view>

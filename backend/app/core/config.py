@@ -117,7 +117,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("COUPON_PROVIDER"),
     )
 
-    # 云飞 API（来客核销）— 按门店 coupon_provider=yunfei 时使用
+    # 云飞 API（来客核销）— 门店的美团或抖音通道设为云飞时使用
     yunfei_app_id: str = Field(default="", validation_alias=AliasChoices("YUNFEI_APP_ID"))
     yunfei_app_secret: str = Field(default="", validation_alias=AliasChoices("YUNFEI_APP_SECRET"))
     yunfei_base_url: str = Field(

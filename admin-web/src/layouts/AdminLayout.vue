@@ -465,8 +465,8 @@ async function loadNotifications(resetDismissed = false) {
   if (pendingDeals > 0) {
     items.push({
       id: `pending_deals:${pendingDeals}`,
-      title: `有 ${pendingDeals} 项团购待配置映射`,
-      time: '缺映射的团购券需补全',
+      title: `有 ${pendingDeals} 个团购还没设置发什么卡`,
+      time: '设置好之前顾客兑换不了',
       kind: 'info',
       icon: Setting,
       link: '/deal-mappings',

@@ -1,4 +1,4 @@
-"""双店共享团购映射、中文小时卡自愈与后台门店范围回归测试（内存 SQLite）。"""
+"""双店共享团购映射、团购改名与后台门店范围回归测试（内存 SQLite）。"""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ import asyncio
 import os
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 os.environ["DATABASE_URL"] = "sqlite://"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from fastapi import HTTPException  # noqa: E402
+from fastapi import BackgroundTasks, HTTPException  # noqa: E402
 from sqlalchemy import create_engine, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -54,7 +55,8 @@ class ExchangeMultiStoreTests(unittest.TestCase):
             name="知行岛自习室（理工大店）",
             status=1,
             coupon_provider="yunfei",
-            meituan_shop_id="21557",
+            douyin_coupon_provider="yunfei",
+            yunfei_shop_id="21557",
         )
         self.user = User(id=1, openid="multi-store-user")
         self.hq = AdminUser(id=1, username="hq", password_hash="x", role="hq", status=1)
@@ -83,17 +85,23 @@ class ExchangeMultiStoreTests(unittest.TestCase):
                 )
             )
 
-    def test_shared_meituan_deal_auto_creates_universal_and_redeems_both_stores(self):
+    def _add_mapping(self, deal_id: str, deal_name: str, **extra) -> MeituanDealMapping:
+        mapping = MeituanDealMapping(
+            deal_id=deal_id,
+            deal_name=deal_name,
+            platform=1,
+            is_active=1,
+            **{"reward_type": RewardType.hours, "reward_value": 3, **extra},
+        )
+        self.db.add(mapping)
+        self.db.commit()
+        return mapping
+
+    def test_shared_meituan_deal_redeems_both_stores(self):
+        self._add_mapping("300001", "「全区域通坐」三小时卡")
         res2 = self._redeem_meituan("MT000001", 2, "300001", "「全区域通坐」三小时卡")
         self.assertEqual(res2.code, 0)
         self.assertEqual(res2.data["remaining_hours"], 3.0)
-
-        mapping = self.db.scalar(
-            select(MeituanDealMapping).where(MeituanDealMapping.deal_id == "300001")
-        )
-        self.assertIsNotNone(mapping)
-        self.assertIsNone(mapping.store_id)
-        self.assertEqual(mapping.reward_value, 3)
 
         res1 = self._redeem_meituan("MT000002", 1, "300001", "「全区域通坐」三小时卡")
         self.assertEqual(res1.code, 0)
@@ -159,6 +167,7 @@ class ExchangeMultiStoreTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("理工大店", str(ctx.exception.detail))
 
+        self._add_mapping("300004", "理工大店三小时卡")
         res2 = self._redeem_meituan("MT000032", 2, "300004", "理工大店三小时卡")
         self.assertEqual(res2.data["remaining_hours"], 3.0)
         mapping = self.db.scalar(
@@ -166,59 +175,22 @@ class ExchangeMultiStoreTests(unittest.TestCase):
         )
         self.assertEqual(mapping.store_id, 2)
 
-    def test_hours_self_heal_and_admin_override_preservation(self):
-        m_stale = MeituanDealMapping(
-            store_id=None,
-            deal_id="300005",
-            deal_name="自习室2小时",
-            reward_type=RewardType.hours,
-            reward_value=2,
-            platform=1,
-            is_active=1,
-        )
-        m_legacy_cn = MeituanDealMapping(
-            store_id=None,
-            deal_id="300006",
-            deal_name="「全区域」三小时",
-            reward_type=RewardType.hours,
-            reward_value=4,
-            platform=1,
-            is_active=1,
-        )
-        m_custom = MeituanDealMapping(
-            store_id=None,
-            deal_id="300007",
-            deal_name="特惠体验卡",
-            reward_type=RewardType.hours,
-            reward_value=5,
-            platform=1,
-            is_active=1,
-        )
-        self.db.add_all([m_stale, m_legacy_cn, m_custom])
-        self.db.commit()
+    def test_title_change_never_changes_reward_but_asks_for_review(self):
+        confirmed = datetime(2026, 1, 1)
+        hours = self._add_mapping("300005", "自习室2小时", reward_value=2, confirmed_at=confirmed)
+        custom = self._add_mapping("300007", "特惠体验卡", reward_value=5, confirmed_at=confirmed)
 
         r1 = self._redeem_meituan("MT000041", 2, "300005", "自习室3小时")
-        self.assertEqual(r1.data["remaining_hours"], 3.0)
-        self.db.refresh(m_stale)
-        self.assertEqual(m_stale.reward_value, 3)
-        self.assertEqual(m_stale.deal_name, "自习室3小时")
+        self.assertEqual(r1.data["remaining_hours"], 2.0)
+        self.db.refresh(hours)
+        self.assertEqual((hours.reward_value, hours.deal_name), (2, "自习室3小时"))
+        self.assertIsNone(hours.confirmed_at)
 
-        r2 = self._redeem_meituan("MT000042", 1, "300006", "「全区域」三小时")
-        self.assertEqual(r2.data["remaining_hours"], 3.0)
-        self.db.refresh(m_legacy_cn)
-        self.assertEqual(m_legacy_cn.reward_value, 3)
-
-        r3 = self._redeem_meituan("MT000043", 1, "300007", "自习室3小时")
-        self.assertEqual(r3.data["remaining_hours"], 5.0)
-        self.db.refresh(m_custom)
-        self.assertEqual(m_custom.reward_value, 5)
-        self.assertEqual(m_custom.deal_name, "自习室3小时")
-
-        r4 = self._redeem_meituan("MT000044", 1, "300007", "自习室4小时")
-        self.assertEqual(r4.data["remaining_hours"], 5.0)
-        self.db.refresh(m_custom)
-        self.assertEqual(m_custom.reward_value, 5)
-        self.assertEqual(m_custom.deal_name, "自习室4小时")
+        r2 = self._redeem_meituan("MT000042", 1, "300007", "特惠体验卡（周末可用）")
+        self.assertEqual(r2.data["remaining_hours"], 5.0)
+        self.db.refresh(custom)
+        self.assertEqual(custom.deal_name, "特惠体验卡（周末可用）")
+        self.assertEqual(custom.confirmed_at, confirmed)
 
     def test_non_hourly_mapping_refreshes_latest_title_without_changing_reward(self):
         m_month = MeituanDealMapping(
@@ -287,6 +259,7 @@ class ExchangeMultiStoreTests(unittest.TestCase):
             admin.update_deal_mapping(
                 m_univ.id,
                 admin.DealMappingUpdateRequest(reward_value=4),
+                BackgroundTasks(),
                 admin=self.mgr1,
                 db=self.db,
             )
@@ -296,6 +269,7 @@ class ExchangeMultiStoreTests(unittest.TestCase):
             admin.update_deal_mapping(
                 m_store1.id,
                 admin.DealMappingUpdateRequest(store_id=None),
+                BackgroundTasks(),
                 admin=self.mgr1,
                 db=self.db,
             )
@@ -305,6 +279,7 @@ class ExchangeMultiStoreTests(unittest.TestCase):
         upd1 = admin.update_deal_mapping(
             m_store2.id,
             admin.DealMappingUpdateRequest(store_id=None, reward_value=3),
+            BackgroundTasks(),
             admin=self.hq,
             db=self.db,
         )
@@ -315,6 +290,7 @@ class ExchangeMultiStoreTests(unittest.TestCase):
         upd2 = admin.update_deal_mapping(
             m_store2.id,
             admin.DealMappingUpdateRequest(store_id=2),
+            BackgroundTasks(),
             admin=self.hq,
             db=self.db,
         )

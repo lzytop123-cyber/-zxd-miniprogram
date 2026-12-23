@@ -26,19 +26,25 @@ from app.schemas.common import ResponseModel
 from app.services.card_service import card_validity_api_fields, get_mapping_by_deal_id, issue_period_card
 from app.services.coupon_price import extract_deal_price
 from app.services.deal_mapping_service import (
+    adopt_group_mapping,
     guess_limit_per_user_from_name,
-    guess_reward_from_name,
     mapping_limit_per_user,
-    mark_pending_resolved_by_deal_id,
-    record_pending_deal,
-    sync_mapping_from_title,
+    refresh_mapping_title,
+    ticket_group_id,
     user_redeemed_deal_count,
 )
 from app.services.douyin import DouyinService, parse_douyin_voucher_expire_date, use_douyin_official
 from app.services.exchange_setting import (
     infer_store_from_deal_name,
     resolve_exchange_store_id,
+    store_coupon_channel,
     store_short_name,
+)
+from app.services.waiting_redemption import (
+    finish_waiting,
+    user_waiting_items,
+    wait_for_confirmation,
+    waiting_for_code,
 )
 from app.services.yunfei import YunfeiService
 from app.services.yunlaoban import YunlaobanService, parse_voucher_expire_date
@@ -55,12 +61,9 @@ _UNCLEAR = re.compile(r"超时|繁忙|稍后|timeout", re.I)
 CONSUME_UNCONFIRMED = "团购平台没有及时返回结果，暂时无法确认是否核销成功。请过几分钟用同一个券码再兑换一次，系统会自动核对并补发"
 
 
-def _store_coupon_channel(store: Store) -> str:
-    """门店核销通道：yunfei | yunlaoban（默认）。"""
-    raw = (getattr(store, "coupon_provider", None) or "").strip().lower()
-    if raw in ("yunfei", "yunlaoban"):
-        return raw
-    return "yunlaoban"
+# 小程序按「店长确认」识别这类提示，改文案时两边要一起改
+WAITING_CONFIRM = "券还没有核销。这个团购是新上架的，等店长确认后会自动兑换，卡会放进你的卡包，不用重复提交"
+WAITING_REISSUE = "这张券已在平台核销，但卡还没有发出。等店长确认后会自动补发到你的卡包，不用重复提交"
 
 
 async def _prepare(
@@ -209,16 +212,15 @@ async def _exchange_locked(
     store = db.get(Store, store_id)
     if not store or store.status != 1:
         raise HTTPException(status_code=404, detail="门店不存在或已停业")
-    channel = _store_coupon_channel(store)
-    # 云老板：本店 meituan_shop_id 优先，否则全局默认；云飞：meituan_shop_id = opPoiId（必填）
-    shop_id = (store.meituan_shop_id or "").strip() or None
-    if channel == "yunfei" and not shop_id:
-        raise HTTPException(status_code=400, detail="该门店未配置云飞门店 ID（opPoiId），请联系店长")
+    channel, shop_id = store_coupon_channel(store, platform)
     order = db.scalar(select(MeituanOrder).where(MeituanOrder.coupon_code == code))
     if order and order.status != MeituanOrderStatus.pending:
         raise HTTPException(status_code=400, detail="该券码已兑换")
     if order and order.user_id != user.id:
         raise HTTPException(status_code=409, detail="该券码正在兑换中，请稍后重试")
+    waiting = waiting_for_code(db, platform, code)
+    if waiting and waiting.user_id != user.id:
+        raise HTTPException(status_code=409, detail="这张券已由另一个账号提交，不能重复兑换")
     # 上次已向平台提交核销但没拿到结果时，当时的验券数据保存在这里
     saved = order.meituan_raw if order and isinstance(order.meituan_raw, dict) else None
     if saved and saved.get("store_id") not in (None, store_id):
@@ -255,58 +257,58 @@ async def _exchange_locked(
     recovered = consume_result is not None
     if named_store and named_store.id != store_id and not recovered:
         reject(f"该团购券仅适用于{store_short_name(named_store.name)}，请切换到该门店后再兑换")
-    mapping = get_mapping_by_deal_id(
-        db, deal_id, store_id=store_id, platform=platform
-    )
+    mapping = None
+    if recovered and saved.get("mapping_id"):
+        # 补发按提交核销时的映射，即使后来停用了
+        mapping = db.get(MeituanDealMapping, saved["mapping_id"])
+    if mapping is None:
+        mapping = get_mapping_by_deal_id(db, deal_id, store_id=store_id, platform=platform)
+    group_id = ticket_group_id(prepared.get("ticketData"))
+    if mapping is None and deal_id:
+        mapping = adopt_group_mapping(
+            db, platform=platform, store_id=store_id, deal_id=deal_id, group_id=group_id, title=ticket_name
+        )
     if named_store and mapping and mapping.store_id != named_store.id:
         mapping.store_id = named_store.id
         db.flush()
     elif mapping and mapping.store_id and mapping.store_id != store_id and not recovered:
         reject("该团购券不适用于当前门店，请切换到对应门店兑换")
     if not mapping:
-        reward_type, reward_value = guess_reward_from_name(ticket_name)
-        if named_store:
-            auto_store_id = named_store.id
-        elif platform == 1 or channel == "yunfei":
-            # 美团（云老板/云飞）及云飞渠道在上游已按门店 shopId/opPoiId 验券，标题未点名门店时不锁死单店
-            auto_store_id = None
-        else:
-            auto_store_id = store_id
-        mapping = MeituanDealMapping(
-            store_id=auto_store_id,
-            deal_id=deal_id,
-            deal_name=ticket_name,
-            reward_type=reward_type,
-            reward_value=reward_value,
-            platform=platform,
-            is_active=1,
-            limit_per_user=guess_limit_per_user_from_name(ticket_name),
-        )
-        db.add(mapping)
-        record_pending_deal(
+        if not deal_id and recovered:
+            raise HTTPException(status_code=409, detail="这张券已在平台核销，但查不到是哪个团购，请联系店长补发")
+        if not deal_id:
+            reject("团购平台没有返回团购编号，券没有核销，请联系店长处理")
+        # 不按名称猜权益：先不核销，等店长确认发什么卡。平台已扣的券要保留兑换记录，用于补发
+        if order and not recovered:
+            db.delete(order)
+        db.commit()
+        if not wait_for_confirmation(
             db,
+            user_id=user.id,
+            store_id=store_id,
+            platform=platform,
+            code=code,
             deal_id=deal_id,
             deal_name=ticket_name,
-            platform=platform,
-            coupon_code=code,
+            group_id=group_id,
             ticket_data=prepared.get("ticketData"),
-        )
-        mark_pending_resolved_by_deal_id(db, deal_id)
-        db.flush()
-        db.refresh(mapping)
-    else:
-        if sync_mapping_from_title(mapping, ticket_name):
-            db.flush()
-        if not getattr(mapping, "limit_per_user", 0) and guess_limit_per_user_from_name(
-            ticket_name or mapping.deal_name or ""
         ):
-            # 存量映射补标限兑
-            mapping.limit_per_user = 1
-            db.flush()
+            raise HTTPException(status_code=409, detail="这张券已由另一个账号提交，不能重复兑换")
+        raise HTTPException(status_code=400, detail=WAITING_REISSUE if recovered else WAITING_CONFIRM)
+
+    refresh_mapping_title(mapping, ticket_name)
+    if (
+        not mapping.confirmed_at
+        and not mapping.limit_per_user
+        and guess_limit_per_user_from_name(ticket_name or mapping.deal_name or "")
+    ):
+        # 店长没核对过的旧映射补标限兑
+        mapping.limit_per_user = 1
+    db.flush()
 
     limit_n = mapping_limit_per_user(mapping, ticket_name or mapping.deal_name or "")
     if limit_n > 0 and deal_id and not recovered:
-        redeemed = user_redeemed_deal_count(db, user.id, deal_id)
+        redeemed = user_redeemed_deal_count(db, user.id, [deal_id, mapping.previous_deal_id])
         if redeemed >= limit_n:
             reject("该优惠每人限兑 1 次，您已兑换过。换手机号购买的券也无法重复兑换到同一微信账号。")
 
@@ -320,7 +322,12 @@ async def _exchange_locked(
         order.meituan_deal_id = deal_id
         order.deal_name = ticket_name or mapping.deal_name
         order.status = MeituanOrderStatus.pending
-        order.meituan_raw = {"store_id": store_id, "prepared": prepared, "douyin_raw": douyin_raw}
+        order.meituan_raw = {
+            "store_id": store_id,
+            "mapping_id": mapping.id,
+            "prepared": prepared,
+            "douyin_raw": douyin_raw,
+        }
         try:
             db.commit()
         except IntegrityError:
@@ -395,6 +402,7 @@ async def _exchange_locked(
         if douyin_raw.get("encrypted_code"):
             raw_payload["encrypted_code"] = douyin_raw.get("encrypted_code")
     order.meituan_raw = raw_payload
+    finish_waiting(db, platform, code)
     db.commit()
     db.refresh(card)
 
@@ -419,15 +427,22 @@ async def _exchange_locked(
 
 
 @router.get("/records", response_model=ResponseModel)
-def exchange_records(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def exchange_records(
+    include_waiting: bool = Query(False, description="同时返回等店长确认、自动兑换失败的券；旧版小程序不传"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     rows = db.scalars(
         select(MeituanOrder)
         .where(MeituanOrder.user_id == user.id)
         .order_by(MeituanOrder.created_at.desc())
         .limit(30)
     ).all()
-    items = []
+    items = user_waiting_items(db, user.id) if include_waiting else []
+    waiting_codes = {item["coupon_code"] for item in items if item["status"] == "waiting"}
     for r in rows:
+        if r.status == MeituanOrderStatus.pending and r.coupon_code in waiting_codes:
+            continue
         card = db.scalar(
             select(PeriodCard).where(
                 PeriodCard.user_id == user.id,

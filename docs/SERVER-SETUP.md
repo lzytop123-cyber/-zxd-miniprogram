@@ -361,7 +361,7 @@ A: API 连不上 MySQL。两处 `MYSQL_PASSWORD` 必须相同。
 A: 检查 `ADMIN_PASSWORD`；确认 `VITE_API_BASE` 指向正确的 `https://api.xxx.com/api`。
 
 **Q: 团购兑换 400**  
-A: 检查云老板凭证、`COUPON_PROVIDER=meituan`、后台团购映射；缺映射看「待配置团购」。
+A: 检查云老板凭证、`COUPON_PROVIDER=meituan`、后台团购映射；没建过的团购看“还没设置的团购”。
 
 **Q: 本机 SQLite 数据怎么迁到服务器？**  
 A: 默认不迁移。生产用 `init_production.py` 重新 seed；历史订单需自行导出导入。
