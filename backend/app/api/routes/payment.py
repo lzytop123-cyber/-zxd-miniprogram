@@ -2,12 +2,15 @@ import logging
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
 from app.core.redis_client import RedisLock
 from app.db.session import get_db
-from app.models import CardPurchaseOrder, Coupon, PayType, RechargeOrder, Reservation
+from app.models import CardPurchaseOrder, Coupon, PayType, RechargeOrder, Reservation, User
+from app.schemas.common import ResponseModel
 from app.services.booking import finalize_reservation_after_pay, fulfill_recharge_order, seat_conflict_excluding
 from app.services.card_service import fulfill_card_purchase
 from app.services.coupon_service import claim_reservation_coupon, refund_coupon_for_reservation
@@ -182,3 +185,49 @@ async def wechat_pay_notify(request: Request, db: Session = Depends(get_db)):
                 success_time=result.get("success_time"),
             )
     return {"code": "SUCCESS", "message": "成功"}
+
+
+class ClientPayErrorReport(BaseModel):
+    err_msg: str = Field(..., max_length=500)
+    errno: int | None = None
+    order_type: str | None = Field(default=None, max_length=32)
+    order_no: str | None = Field(default=None, max_length=64)
+    reservation_id: int | None = None
+    store_id: int | None = None
+    amount: str | None = Field(default=None, max_length=32)
+    scene: int | None = None
+    platform: str | None = Field(default=None, max_length=32)
+    system: str | None = Field(default=None, max_length=64)
+    brand_model: str | None = Field(default=None, max_length=128)
+    wechat_version: str | None = Field(default=None, max_length=32)
+    sdk_version: str | None = Field(default=None, max_length=32)
+    page: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/client-error", response_model=ResponseModel)
+def report_client_pay_error(
+    body: ClientPayErrorReport,
+    user: User = Depends(get_current_user),
+):
+    """记录小程序端 wx.requestPayment 失败的真实报错与入口诊断信息。"""
+    logger.warning(
+        "wechat_pay_client_error user_id=%s store_id=%s order_type=%s order_no=%s "
+        "reservation_id=%s amount=%s scene=%s platform=%s system=%s model=%s "
+        "wx_ver=%s sdk=%s page=%s errno=%s err_msg=%s",
+        user.id,
+        body.store_id,
+        body.order_type,
+        body.order_no,
+        body.reservation_id,
+        body.amount,
+        body.scene,
+        body.platform,
+        body.system,
+        body.brand_model,
+        body.wechat_version,
+        body.sdk_version,
+        body.page,
+        body.errno,
+        body.err_msg,
+    )
+    return ResponseModel(data={"logged": True})

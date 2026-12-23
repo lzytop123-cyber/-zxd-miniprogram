@@ -1,5 +1,5 @@
 const { request, invalidateCache, formatRequestError } = require('../../../utils/request')
-const { completeWechatPay, ensureRechargePaid, isPayCancelled, isPayBanned } = require('../../../utils/pay')
+const { completeWechatPay, ensureRechargePaid, isPayCancelled, isPayBanned, formatWechatPayFailContent } = require('../../../utils/pay')
 
 function formatLog(item) {
   const isPlus = item.type === 'recharge' || item.type === 'refund' || (item.type === 'admin_adjust' && Number(item.amount) >= 0)
@@ -85,8 +85,14 @@ Page({
     wx.showLoading({ title: '提交中...', mask: true })
     try {
       const res = await request({ url: '/user/recharge', method: 'POST', data: { amount } })
-      await completeWechatPay(res.wechat_pay, () =>
-        request({ url: `/user/recharge/${res.order_no}/mock?amount=${amount}`, method: 'POST' })
+      await completeWechatPay(
+        res.wechat_pay,
+        () => request({ url: `/user/recharge/${res.order_no}/mock?amount=${amount}`, method: 'POST' }),
+        {
+          orderType: 'recharge',
+          orderNo: res.order_no,
+          amount,
+        }
       )
       await ensureRechargePaid(res.order_no, res.wechat_pay)
       invalidateCache('/user/wallet')
@@ -103,7 +109,9 @@ Page({
       if (isPayBanned(e)) {
         wx.showModal({
           title: '微信支付暂不可用',
-          content: '你的微信支付未能发起，通常是账号未实名认证、未成年或支付被限制。请在微信完成实名认证后重试。',
+          content: typeof formatWechatPayFailContent === 'function'
+            ? formatWechatPayFailContent(e, '稍后重试或联系店长')
+            : String((e && (e.errMsg || e.message)) || '微信支付未能发起'),
           showCancel: false,
           confirmText: '知道了',
         })

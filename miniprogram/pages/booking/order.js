@@ -1,7 +1,7 @@
 const { request, formatRequestError, invalidateCache } = require('../../utils/request')
 const { getLayout } = require('../../utils/seat-layout')
 const { dailyPassDays, isOfficeNightMonthlyCard, OFFICE_NIGHT_BOOKING_HINT, cardValidUntil, withinCardValidity, weeklyPassDays, monthlyPassDays, quarterlyPassDays, officeNightPassDays } = require('../../utils/cardDisplay')
-const { completeWechatPay, ensureReservationPaid, isPayCancelled, isPayBanned } = require('../../utils/pay')
+const { completeWechatPay, ensureReservationPaid, isPayCancelled, isPayBanned, formatWechatPayFailContent } = require('../../utils/pay')
 
 const BILL_LABELS = { hourly: '按小时', daily: '天卡', weekly: '周卡', session: '次卡', monthly: '月卡', quarterly: '季卡', night: '夜读' }
 
@@ -617,11 +617,20 @@ Page({
       })
 
       if (this.data.payType === 'wechat') {
-        await completeWechatPay(payRes.wechat_pay, () =>
-          request({
-            url: `/reservation/${created.id}/mock-pay${this.data.selectedCouponId ? '?coupon_id=' + this.data.selectedCouponId : ''}`,
-            method: 'POST',
-          })
+        await completeWechatPay(
+          payRes.wechat_pay,
+          () =>
+            request({
+              url: `/reservation/${created.id}/mock-pay${this.data.selectedCouponId ? '?coupon_id=' + this.data.selectedCouponId : ''}`,
+              method: 'POST',
+            }),
+          {
+            orderType: 'reservation',
+            orderNo: created.order_no || this.data.orderNo,
+            reservationId: created.id,
+            storeId: this.data.storeId,
+            amount: this.data.finalPrice,
+          }
         )
         await ensureReservationPaid(created.id, payRes.wechat_pay)
       } else if (this.data.payType === 'period_card') {
@@ -677,7 +686,9 @@ Page({
           if (typeof isPayBanned === 'function' && isPayBanned(e)) {
             wx.showModal({
               title: '微信支付暂不可用',
-              content: '你的微信支付未能发起，通常是账号未实名认证、未成年或支付被限制。可改用余额/期限卡支付，或在微信完成实名认证后重试。',
+              content: typeof formatWechatPayFailContent === 'function'
+                ? formatWechatPayFailContent(e, '改用余额或期限卡支付')
+                : String((e && (e.errMsg || e.message)) || '微信支付未能发起'),
               showCancel: false,
               confirmText: '知道了',
             })
@@ -691,7 +702,9 @@ Page({
       } else if (typeof isPayBanned === 'function' && isPayBanned(e)) {
         wx.showModal({
           title: '微信支付暂不可用',
-          content: '你的微信支付未能发起，通常是账号未实名认证、未成年或支付被限制。可改用余额/期限卡支付，或在微信完成实名认证后重试。',
+          content: typeof formatWechatPayFailContent === 'function'
+            ? formatWechatPayFailContent(e, '改用余额或期限卡支付')
+            : String((e && (e.errMsg || e.message)) || '微信支付未能发起'),
           showCancel: false,
           confirmText: '知道了',
         })

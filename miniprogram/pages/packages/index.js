@@ -1,7 +1,7 @@
 const auth = require('../../utils/auth')
 const { request, invalidateCache, formatRequestError } = require('../../utils/request')
 const routes = require('../../utils/routes')
-const { completeWechatPay, ensureCardPurchasePaid, isPayCancelled, isPayBanned } = require('../../utils/pay')
+const { completeWechatPay, ensureCardPurchasePaid, isPayCancelled, isPayBanned, formatWechatPayFailContent } = require('../../utils/pay')
 const { handleTabScroll } = require('../../utils/tabbar')
 const { syncTabBar } = require('../../utils/features')
 const { enableShareMenu, shareAppMessage, shareTimeline } = require('../../utils/share')
@@ -270,8 +270,15 @@ Page({
       let confirmed = res
       if (payType === 'wechat') {
         const wp = res.wechat_pay
-        await completeWechatPay(wp, () =>
-          request({ url: `/card/purchase/${res.order_no}/mock`, method: 'POST' })
+        await completeWechatPay(
+          wp,
+          () => request({ url: `/card/purchase/${res.order_no}/mock`, method: 'POST' }),
+          {
+            orderType: 'card_purchase',
+            orderNo: res.order_no,
+            storeId,
+            amount: res.amount != null ? res.amount : pkg.price,
+          }
         )
         confirmed = await ensureCardPurchasePaid(res.order_no, wp)
       } else {
@@ -323,7 +330,9 @@ Page({
       if (isPayBanned(err)) {
         wx.showModal({
           title: '微信支付暂不可用',
-          content: '你的微信支付未能发起，通常是账号未实名认证、未成年或支付被限制。可改用「团购券兑换」领取套餐卡，或在微信完成实名认证后重试。',
+          content: typeof formatWechatPayFailContent === 'function'
+            ? formatWechatPayFailContent(err, '改用「团购券兑换」领取套餐卡')
+            : String((err && (err.errMsg || err.message)) || '微信支付未能发起'),
           confirmText: '去兑换',
           cancelText: '知道了',
           success: (r) => {
