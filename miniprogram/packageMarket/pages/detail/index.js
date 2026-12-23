@@ -1,4 +1,5 @@
 const { request, routes, absUrl, guardMarketplace, auth, statusLabel } = require('../../utils/market')
+const { copyText } = require('../../../utils/privacy')
 
 Page({
   data: {
@@ -91,10 +92,7 @@ Page({
   copyContact() {
     const row = this.data.listing && this.data.listing.my_contact
     if (!row || !row.reveal_value) return
-    wx.setClipboardData({
-      data: String(row.reveal_value),
-      success: () => wx.showToast({ title: '已复制', icon: 'success' }),
-    })
+    copyText(row.reveal_value)
   },
 
   goContacts() {

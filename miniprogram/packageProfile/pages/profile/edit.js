@@ -2,6 +2,7 @@ const auth = require('../../../utils/auth')
 const { request } = require('../../../utils/request')
 const { normalizeUser, pickAvatarDisplay } = require('../../../utils/user')
 const routes = require('../../../utils/routes')
+const { canUseChooseAvatar, pickAvatarFromAlbum, shouldUseAlbum } = require('../../utils/avatar-picker')
 
 const GOAL_OPTIONS = [
   { value: 'kaoyan', label: '考研' },
@@ -31,7 +32,7 @@ Page({
     avatarDisplay: '',
     avatarUploading: false,
     saving: false,
-    canUseChooseAvatar: typeof wx.canIUse === 'function' ? wx.canIUse('button.open-type.chooseAvatar') : true,
+    canUseChooseAvatar: canUseChooseAvatar(),
     goalOptions: GOAL_OPTIONS,
   },
 
@@ -101,48 +102,27 @@ Page({
   async onChooseAvatar(e) {
     const avatarUrl = e?.detail?.avatarUrl
     if (!avatarUrl) {
-      this.chooseAvatarFromAlbum()
+      this.onChooseAvatarError(e)
       return
     }
     await this._uploadAvatarFile(avatarUrl)
   },
 
-  onChooseAvatarError() {
+  onChooseAvatarError(e) {
+    if (!shouldUseAlbum(e?.detail)) return
     this.setData({ canUseChooseAvatar: false })
-    this.chooseAvatarFromAlbum()
+    return this.chooseAvatarFromAlbum()
   },
 
-  chooseAvatarFromAlbum() {
+  async chooseAvatarFromAlbum() {
     if (this.data.avatarUploading) return
-    const pick = typeof wx.chooseMedia === 'function'
-      ? () => new Promise((resolve, reject) => {
-        wx.chooseMedia({
-          count: 1,
-          mediaType: ['image'],
-          sourceType: ['album', 'camera'],
-          sizeType: ['compressed'],
-          success: (res) => resolve(res?.tempFiles?.[0]?.tempFilePath || ''),
-          fail: reject,
-        })
-      })
-      : () => new Promise((resolve, reject) => {
-        wx.chooseImage({
-          count: 1,
-          sizeType: ['compressed'],
-          sourceType: ['album', 'camera'],
-          success: (res) => resolve(res?.tempFilePaths?.[0] || ''),
-          fail: reject,
-        })
-      })
-    pick()
-      .then((filePath) => {
-        if (filePath) return this._uploadAvatarFile(filePath)
-      })
-      .catch((err) => {
-        const msg = String((err && err.errMsg) || '')
-        if (msg.includes('cancel')) return
-        wx.showToast({ title: '暂无法打开相册，请检查小程序隐私权限设置', icon: 'none' })
-      })
+    const filePath = await pickAvatarFromAlbum()
+    if (filePath) {
+      await this._uploadAvatarFile(filePath)
+      return
+    }
+    // 没选成时恢复微信头像入口，下次点击仍可使用微信头像
+    this.setData({ canUseChooseAvatar: canUseChooseAvatar() })
   },
 
   async _uploadAvatarFile(avatarUrl) {

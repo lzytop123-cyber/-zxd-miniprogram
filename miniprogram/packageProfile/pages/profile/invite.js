@@ -7,6 +7,7 @@ const {
   clearPendingInvite,
   HOME_PATH,
 } = require('../../../utils/share')
+const { copyText } = require('../../../utils/privacy')
 
 Page({
   data: {
@@ -69,10 +70,7 @@ Page({
 
   copyCode() {
     if (!this.data.inviteCode) return
-    wx.setClipboardData({
-      data: this.data.inviteCode,
-      success: () => wx.showToast({ title: '邀请码已复制' }),
-    })
+    copyText(this.data.inviteCode, '邀请码已复制')
   },
 
   submit() {

@@ -151,6 +151,7 @@ test('exchange goBookAfterSuccess passes hours=3 for 3-hour card and omits hours
         exchangeRecords: '/pages/exchange/records',
         buildExchangeUrl: () => '/pages/exchange/index',
       },
+      '../../utils/privacy': { showPrivacyError() {} },
       './utils/storePick': { pickExchangeStore: () => ({}) },
     },
     {

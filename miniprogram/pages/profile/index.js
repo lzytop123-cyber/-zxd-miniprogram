@@ -5,6 +5,7 @@ const routes = require('../../utils/routes')
 const { handleTabScroll } = require('../../utils/tabbar')
 const { syncTabBar, isMarketplaceEnabled } = require('../../utils/features')
 const { enableShareMenu, shareAppMessage, shareTimeline } = require('../../utils/share')
+const { classifyPrivacyError, showPrivacyError, copyText } = require('../../utils/privacy')
 
 function maskPhone(phone) {
   const s = String(phone || '').replace(/\D/g, '')
@@ -114,13 +115,21 @@ Page({
   async onChooseAvatar(e) {
     const avatarUrl = e?.detail?.avatarUrl
     if (!avatarUrl) {
-      this.goEdit()
+      this.onChooseAvatarError(e)
       return
     }
     await this._uploadAvatarFile(avatarUrl)
   },
 
-  onChooseAvatarError() {
+  onChooseAvatarError(e) {
+    const err = e?.detail
+    const type = classifyPrivacyError(err)
+    if (type === 'cancel') return
+    if (type === 'refused') {
+      showPrivacyError(err, '更换头像')
+      return
+    }
+    // 其他原因去编辑资料页，那里可以改从相册选
     this.goEdit()
   },
 
@@ -156,10 +165,7 @@ Page({
   copyUserId() {
     const id = this.data.user?.id
     if (!id) return
-    wx.setClipboardData({
-      data: String(id),
-      success: () => wx.showToast({ title: '学号已复制', icon: 'success' }),
-    })
+    copyText(id, '学号已复制')
   },
 
   go(e) {

@@ -620,10 +620,7 @@ Page({
           confirmColor: '#2D6A4F',
           success: (res) => {
             if (!res.confirm) return
-            wx.setClipboardData({
-              data: String(wifiPassword || wifiName),
-              success: () => wx.showToast({ title: '已复制', icon: 'success' }),
-            })
+            require('../../utils/privacy').copyText(wifiPassword || wifiName)
           },
         })
       })
