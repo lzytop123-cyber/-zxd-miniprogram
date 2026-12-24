@@ -33,7 +33,7 @@ export function loadClient(file) {
   need(!/^(www\.)?islandspace\.top$/.test(c.domain || ''), 'domain 是知行岛正在用的，要换一个（可以用它的子域名）')
   need(Number.isInteger(c.port) && c.port > 8001 && c.port < 65536, 'port 要大于 8001（8000 是知行岛的，8001 是 AI 精批的）')
   need(Number.isInteger(c.redisDb) && c.redisDb >= 1 && c.redisDb <= 15, 'redisDb 要在 1 到 15 之间（0 是知行岛的）')
-  need(typeof c.bluetoothPlugin === 'boolean', 'bluetoothPlugin 要写 true 或 false')
+  need(['gateway', 'bluetooth'].includes(c.door), 'door 要写 gateway（网关远程开门）或 bluetooth（蓝牙插件）')
   if (problems.length) throw new Error(`${file} 有问题：\n- ${problems.join('\n- ')}`)
   c.shareImagePath = c.shareImage ? path.resolve(path.dirname(file), c.shareImage) : ''
   return c
@@ -75,17 +75,67 @@ function assertClean(text, name, c) {
   }
 }
 
-/** 客户的 AppID 没有通通锁插件权限时，去掉插件声明和调用；开门按钮显示提示、不能点。 */
-function removeBluetoothPlugin(file, text) {
-  if (file === 'miniprogram/app.json' || file === 'miniprogram/project.config.json') {
+/** 每处都必须正好替换一次，源文件写法变了就报错，不会悄悄漏掉。 */
+function swap(file, text, pairs) {
+  return pairs.reduce((s, [from, to]) => {
+    if (s.split(from).length !== 2) throw new Error(`${file} 的写法变了，请更新打包工具：${from.slice(0, 40)}`)
+    return s.replace(from, () => to)
+  }, text)
+}
+
+/** 网关开门（客户的小程序不能用通通锁插件）：去掉插件和蓝牙，开门按钮改为请求后端远程开门。 */
+const REMOTE_DOOR = {
+  'pages/checkin/index.wxml': (file, text) => swap(file, text, [
+    ['一键蓝牙开门', '一键开门'],
+    ['去开启蓝牙权限', '去开启定位权限'],
+    ['        <button class="ble-recovery-btn ble-recovery-btn--primary" wx:if="{{bleLocked}}" bindtap="resetBleAndRetry">重置蓝牙并重试</button>\n', ''],
+    ['icon-bluetooth', 'icon-map-pin'],
+    ["'蓝牙开门'", "'开门'"],
+    ['>靠近门锁<', '>到门口后点这里<'],
+  ]),
+  'pages/checkin/index.js': (file, text) => {
+    const cut = (s, from, to, put) => {
+      const a = s.indexOf(from)
+      const b = s.indexOf(to, a)
+      if (a < 0 || b < 0) throw new Error(`${file} 的写法变了，请更新打包工具：${from}`)
+      return s.slice(0, a) + put + s.slice(b)
+    }
+    let out = cut(text, 'let plugin = null', 'function getRuntimeAppId()',
+      "const { openRemoteDoor } = require('../../utils/remoteDoor')\n\n")
+    out = cut(out, '// 从通通锁插件成功回包中', 'const { openRemoteDoor }', '')
+    out = cut(out, '  loadBleKey(reservationId) {', '  startCountdown(reservation) {', '')
+    out = cut(out, '  afterOpenSuccess(reservation, result) {', '  openBleSetting() {',
+      '  openDoorBle() {\n    return openRemoteDoor(this)\n  },\n\n')
+    return swap(file, out, [
+      ['    const pluginState = detectPlugin()\n', ''],
+      ['this.setData({ ...pluginState, runtimeAppId })', 'this.setData({ pluginReady: true, runtimeAppId })'],
+      ['    this.loadBleKey(canOpen ? reservation.id : null)\n', ''],
+      ['    this._keyRequestId = (this._keyRequestId || 0) + 1\n', ''],
+      ['  mapBleOpenFailure,\n', ''],
+    ])
+  },
+  'utils/agreements.js': (file, text) => swap(file, text, [
+    ['入座与蓝牙开门', '入座与远程开门'],
+    ['4. 位置信息（可选）：用于展示附近门店距离；您可拒绝授权，不影响浏览其他功能。',
+      '4. 位置信息（可选）：用于展示附近门店距离，以及在您点击开门时确认您在门店附近；您可拒绝授权，拒绝后无法自助开门，不影响其他功能。'],
+    ["        '5. 蓝牙权限（可选）：用于到店蓝牙开门/入座；仅在您使用相关功能时申请。',\n", ''],
+    ["'6. 订单与交易信息", "'5. 订单与交易信息"],
+    ["'7. 设备与日志信息", "'6. 设备与日志信息"],
+    ['蓝牙锁等门禁服务商（完成开门，仅传输必要的开锁凭证）', '智能门锁服务商（完成开门，仅传输必要的开锁指令）'],
+    ['撤回位置、蓝牙等授权', '撤回位置等授权'],
+  ]),
+  'app.json': (file, text) => {
     const json = JSON.parse(text)
     delete json.plugins
-    delete json.simulatorPluginLibVersion
-    if (json.permission) delete json.permission['scope.bluetooth']
+    delete json.permission['scope.bluetooth']
+    json.permission['scope.userLocation'].desc = '用于展示附近门店距离，开门时确认您在门店附近'
     return JSON.stringify(json, null, 2) + '\n'
-  }
-  return text.split("requirePlugin('ttlock-plugin')").join('null')
-    .split("pluginHint: '插件接口不可用，请检查插件版本'").join("pluginHint: '请联系店长开门'")
+  },
+  'project.config.json': (file, text) => {
+    const json = JSON.parse(text)
+    delete json.simulatorPluginLibVersion
+    return JSON.stringify(json, null, 2) + '\n'
+  },
 }
 
 const git = (...args) => execFileSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8' })
@@ -120,12 +170,18 @@ export function buildMiniprogram(c, out) {
       if (!mark.test(text)) throw new Error('login.wxml 的登录页图案写法变了，请更新打包工具')
       text = text.replace(mark, `<view class="login-logo" style="text-align:center">${[...c.brandName][0]}</view>`)
     }
-    if (!c.bluetoothPlugin) {
-      text = removeBluetoothPlugin(file, text)
-      if (/requirePlugin\(|ttlock-plugin/.test(text)) throw new Error(`${file} 里还在用通通锁插件，请更新打包工具`)
+    if (c.door === 'gateway') {
+      const name = path.posix.relative('miniprogram', file)
+      if (REMOTE_DOOR[name]) text = REMOTE_DOOR[name](file, text)
+      if (/requirePlugin\(|ttlock-plugin|openBluetoothAdapter/.test(text) || (/\.(wxml|json)$/.test(file) && text.includes('蓝牙'))) {
+        throw new Error(`${file} 里还有蓝牙开门的内容，请更新打包工具`)
+      }
     }
     assertClean(text, file, c)
     put(target, text)
+  }
+  if (c.door === 'gateway') {
+    put(path.join(out, 'utils/remoteDoor.js'), fs.readFileSync(path.join(ROOT, 'deploy/client/miniprogram/remoteDoor.js')))
   }
   if (c.shareImagePath) {
     put(path.join(out, 'assets', `share-cover${path.extname(c.shareImagePath)}`), fs.readFileSync(c.shareImagePath))

@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     ttlock_password: str = ""
     # 需 WiFi 网关；纯蓝牙锁保持 false
     ttlock_remote_unlock_enabled: bool = False
+    # 顾客在小程序里怎么开门：ble=蓝牙插件（知行岛）；remote=经网关远程开门，不需要插件
+    customer_unlock_mode: str = "ble"
+    # 远程开门时，手机定位离门店多少米以内才能开
+    remote_unlock_radius_m: int = 200
 
     yunlaoban_client_id: str = Field(
         default="",

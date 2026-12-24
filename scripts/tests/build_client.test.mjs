@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { buildMiniprogram, buildServer, loadClient } from '../build_client.mjs'
 
@@ -28,18 +29,84 @@ test('客户小程序用自己的 AppID、域名和店名，不带知行岛的�
   assert.ok(!fs.existsSync(path.join(out, 'assets/share-cover.jpg')))
 })
 
-test('没有通通锁插件权限时去掉插件，有权限时保留', () => {
-  for (const enabled of [false, true]) {
+test('网关开门去掉插件和蓝牙，蓝牙开门保留插件', () => {
+  for (const door of ['gateway', 'bluetooth']) {
     const out = temp()
-    buildMiniprogram(loadClient(withConfig({ bluetoothPlugin: enabled })), out)
-    const app = JSON.parse(fs.readFileSync(path.join(out, 'app.json'), 'utf8'))
-    const checkin = fs.readFileSync(path.join(out, 'pages/checkin/index.js'), 'utf8')
-    assert.equal('plugins' in app, enabled)
-    assert.equal('scope.bluetooth' in app.permission, enabled)
-    assert.ok(app.permission['scope.userLocation'])
-    assert.equal(checkin.includes('requirePlugin('), enabled)
-    assert.equal(checkin.includes('请联系店长开门'), !enabled)
+    buildMiniprogram(loadClient(withConfig({ door })), out)
+    const read = (f) => fs.readFileSync(path.join(out, f), 'utf8')
+    const app = JSON.parse(read('app.json'))
+    const bluetooth = door === 'bluetooth'
+    assert.equal('plugins' in app, bluetooth)
+    assert.equal('scope.bluetooth' in app.permission, bluetooth)
+    assert.equal(read('pages/checkin/index.js').includes('requirePlugin('), bluetooth)
+    assert.equal(read('utils/agreements.js').includes('蓝牙'), bluetooth)
+    assert.equal(fs.existsSync(path.join(out, 'utils/remoteDoor.js')), !bluetooth)
   }
+})
+
+/** 在模拟的微信环境里加载打包后的客户入座页，点开门。 */
+async function tapOpen({ confirm = true, location = { latitude: 1, longitude: 2, accuracy: 30 }, denied = false, reply } = {}) {
+  const out = temp()
+  buildMiniprogram(loadClient(example), out)
+  const calls = []
+  const toasts = []
+  let page
+  const wx = {
+    showModal: (o) => o.success({ confirm }),
+    getLocation: (o) => (location ? o.success(location) : o.fail({ errMsg: 'getLocation:fail' })),
+    getSetting: (o) => o.success({ authSetting: { 'scope.userLocation': denied ? false : undefined } }),
+    showToast: (o) => toasts.push(o.title),
+    request: (o) => { calls.push(o); reply(o) },
+    getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {},
+    showLoading() {}, hideLoading() {}, vibrateShort() {}, showShareMenu() {},
+    getAccountInfoSync: () => ({ miniProgram: { envVersion: 'release', appId: 'x' } }),
+    getSystemInfoSync: () => ({ platform: 'ios' }),
+  }
+  const sandbox = vm.createContext({
+    wx, console, setTimeout, clearTimeout, setInterval, clearInterval,
+    getApp: () => ({ globalData: {} }), getCurrentPages: () => [], App() {}, Page: (p) => { page = p },
+  })
+  const cache = {}
+  const load = (file) => {
+    const full = file.endsWith('.js') ? file : `${file}.js`
+    if (cache[full]) return cache[full].exports
+    const module = (cache[full] = { exports: {} })
+    vm.runInContext(`(function (require, module, exports) {${fs.readFileSync(full, 'utf8')}\n})`, sandbox, { filename: full })(
+      (name) => load(path.resolve(path.dirname(full), name)), module, module.exports)
+    return module.exports
+  }
+  load(path.join(out, 'pages/checkin/index.js'))
+  page.setData = (patch) => Object.assign(page.data, patch)
+  let reloads = 0
+  page.loadActive = () => { reloads += 1; return Promise.resolve() }
+  Object.assign(page.data, { reservation: { id: 7, store_name: '晨光店' }, canOpen: true })
+  await Promise.all([page.openDoorBle(), page.openDoorBle()]) // 连点两下
+  return { calls, toasts, reloads, data: page.data }
+}
+const answer = (statusCode, data) => (o) => o.success({ statusCode, data })
+
+test('客户点开门：确认、定位后只发一次请求', async () => {
+  const r = await tapOpen({ reply: answer(200, { code: 0, data: {} }) })
+  assert.equal(r.calls.length, 1)
+  assert.equal(r.calls[0].url, 'https://chenguang.example.com/api/ble/unlock/7')
+  assert.deepEqual({ ...r.calls[0].data }, { latitude: 1, longitude: 2, accuracy: 30 })
+  assert.deepEqual([r.toasts, r.reloads, r.data.opening, r.data.lastOpenError], [['门已开启'], 1, false, ''])
+})
+
+test('点“还没到”或不给定位时，不会发开门请求', async () => {
+  const cancel = await tapOpen({ confirm: false })
+  assert.deepEqual([cancel.calls.length, cancel.data.opening, cancel.data.lastOpenError], [0, false, ''])
+  const denied = await tapOpen({ location: null, denied: true })
+  assert.deepEqual([denied.calls.length, denied.data.blePermissionError], [0, true])
+  assert.match(denied.data.lastOpenError, /允许使用位置信息/)
+})
+
+test('开门失败时显示服务器给的原因，断网时提醒先推门', async () => {
+  const far = await tapOpen({ reply: answer(400, { detail: '你现在不在门店附近，到门口后再开门' }) })
+  assert.equal(far.data.lastOpenError, '你现在不在门店附近，到门口后再开门')
+  const lost = await tapOpen({ reply: (o) => o.fail({ errMsg: 'request:fail timeout' }) })
+  assert.match(lost.data.lastOpenError, /先推一下门/)
+  assert.deepEqual([lost.calls.length, lost.data.opening, lost.toasts.length], [1, false, 0])
 })
 
 test('服务器包不带知行岛的知识库、环境文件和测试', () => {
@@ -54,6 +121,6 @@ test('服务器包不带知行岛的知识库、环境文件和测试', () => {
 test('会和知行岛冲突的配置直接拒绝', () => {
   for (const bad of [
     { id: 'zxd-pro' }, { appId: 'wx4d3a834429fc6538' }, { domain: 'islandspace.top' },
-    { port: 8000 }, { port: 8001 }, { redisDb: 0 }, { bluetoothPlugin: undefined }, { invitePrefix: 'ZXD' }, { brandName: "a'b" },
+    { port: 8000 }, { port: 8001 }, { redisDb: 0 }, { door: 'none' }, { invitePrefix: 'ZXD' }, { brandName: "a'b" },
   ]) assert.throws(() => loadClient(withConfig(bad)), /有问题/, JSON.stringify(bad))
 })

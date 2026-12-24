@@ -14,6 +14,7 @@ from app.models import BleBatteryAlert, BleKey, BleLock, DoorLog, OpenType, Rese
 from app.schemas.common import PageResult, ResponseModel
 from app.core.config import settings
 from app.core.worker_route import in_worker
+from app.services import remote_door
 from app.services.business import TTLockService
 from app.services.booking import auto_checkin_reservation, reservation_unlock_allowed, reservation_unlock_message
 
@@ -32,6 +33,12 @@ class DoorLogRequest(BaseModel):
     duration_ms: int | None = Field(None, ge=0, le=86400000)
     client_system: str | None = Field(None, max_length=60)
     plugin_version: str | None = Field(None, max_length=20)
+
+
+class RemoteUnlockRequest(BaseModel):
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+    accuracy: float | None = None
 
 
 class BleLockCreate(BaseModel):
@@ -137,6 +144,7 @@ def get_ble_key(
 @in_worker(router.post("/ble/unlock/{reservation_id}", response_model=ResponseModel))
 async def remote_unlock_door(
     reservation_id: int,
+    body: RemoteUnlockRequest | None = None,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -160,6 +168,11 @@ async def remote_unlock_door(
     if not reservation_unlock_allowed(reservation):
         detail = reservation_unlock_message(reservation) or "当前无法开门"
         raise HTTPException(status_code=400, detail=detail)
+
+    if remote_door.is_remote_mode():
+        place = body or RemoteUnlockRequest()
+        data = await remote_door.open_door(db, reservation, place.latitude, place.longitude, place.accuracy)
+        return ResponseModel(message="开门成功", data=data)
 
     ble_key = db.scalar(
         select(BleKey).where(

@@ -184,6 +184,8 @@ def managed_env():
         "BASE_URL": origin,
         "CORS_ORIGINS": origin,
         "WX_APPID": CLIENT["appId"],
+        "CUSTOMER_UNLOCK_MODE": "remote" if CLIENT["door"] == "gateway" else "ble",
+        "TTLOCK_REMOTE_UNLOCK_ENABLED": "true" if CLIENT["door"] == "gateway" else "false",
     }
 
 
