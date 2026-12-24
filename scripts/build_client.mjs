@@ -89,7 +89,10 @@ export function rebrand(text, c) {
     ['避免误核销到千峰等第一家店', '避免误核销到第一家店'],
     ['>岛<', `>${initial}<`],
   ]
-  return pairs.reduce((s, [from, to]) => s.split(from).join(to), text)
+  // 一次扫完，换好的内容不会再被换一遍（客户域名可能就是 islandspace.top 的子域名）
+  const to = new Map(pairs)
+  const any = new RegExp(pairs.map(([from]) => from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
+  return text.replace(any, (from) => to.get(from))
 }
 
 function assertClean(text, name, c) {
@@ -110,6 +113,19 @@ function swap(file, text, pairs) {
     return s.replace(from, () => to)
   }, text)
 }
+
+/** 座位块原来是固定宽度，“17-18”这样的编号放不下，客户版按编号长短加宽。 */
+const WIDE_SEAT = `
+.floor--image:not(.floor--drawn) .seat-chip {
+  width: auto;
+  min-width: 34rpx;
+  padding: 0 5rpx;
+}
+
+.floor--image:not(.floor--drawn) .seat-chip-label {
+  white-space: nowrap;
+}
+`
 
 /** 网关开门（客户的小程序不能用通通锁插件）：去掉插件和蓝牙，开门按钮改为请求后端远程开门。 */
 const REMOTE_DOOR = {
@@ -184,6 +200,7 @@ export function buildMiniprogram(c, out) {
       continue
     }
     let text = rebrand(raw.toString('utf8'), c)
+    if (file === 'miniprogram/components/floor-plan-map/index.wxss') text += WIDE_SEAT
     if (file === 'miniprogram/utils/share.js') {
       const line = "const SHARE_IMAGE = '/assets/share-cover.jpg'"
       if (!text.includes(line)) throw new Error('utils/share.js 的分享图写法变了，请更新打包工具')

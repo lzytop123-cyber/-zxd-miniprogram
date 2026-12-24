@@ -75,14 +75,15 @@ def test_client_seat_map_is_created_once_and_store_stays_closed(tmp_path):
     (source / "floor.png").write_bytes(b"png")
     zones = [
         {"name": "大厅", "seats": [{"code": "1", "x": 50, "y": 25}, {"code": "2", "x": 100, "y": 25}]},
-        {"name": "隔间", "seats": [{"code": "3", "x": 150, "y": 75}]},
+        {"name": "隔间", "seats": [{"code": "3-4", "type": "double", "x": 150, "y": 75}]},
     ]
     (source / "seat_map.json").write_text(json.dumps({"width": 200, "height": 100, "zones": zones}), encoding="utf-8")
     run_python(tmp_path, SEED_WITH_MAP, CLIENT_ENV)
 
     db = sqlite3.connect(tmp_path / "t.db")
-    seats = db.execute("select s.id, s.seat_code, z.name from seats s join zones z on z.id = s.zone_id order by s.id").fetchall()
-    assert [row[1:] for row in seats] == [("1", "大厅"), ("2", "大厅"), ("3", "隔间")]
+    seats = db.execute("select s.id, s.seat_code, s.seat_type, z.name from seats s join zones z on z.id = s.zone_id order by s.id").fetchall()
+    assert [row[1:] for row in seats] == [
+        ("1", "standard", "大厅"), ("2", "standard", "大厅"), ("3-4", "double", "隔间")]
     [(state, image, markers)] = db.execute("select state, image_path, markers from store_seat_maps").fetchall()
     assert state == "published"
     assert (tmp_path / "uploads" / image.removeprefix("/static/")).read_bytes() == b"png"

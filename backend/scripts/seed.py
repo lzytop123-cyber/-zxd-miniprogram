@@ -174,7 +174,13 @@ def _seed_client_seats(db) -> None:
         db.add(zone)
         db.flush()
         for spot in item["seats"]:
-            seat = Seat(store_id=store.id, zone_id=zone.id, seat_code=spot["code"], seat_type="standard", status=1)
+            seat = Seat(
+                store_id=store.id,
+                zone_id=zone.id,
+                seat_code=spot["code"],
+                seat_type=spot.get("type", "standard"),
+                status=1,
+            )
             db.add(seat)
             db.flush()
             markers.append(

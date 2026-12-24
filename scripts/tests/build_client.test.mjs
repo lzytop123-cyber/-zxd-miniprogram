@@ -25,6 +25,7 @@ test('客户小程序用自己的 AppID、域名和店名，不带知行岛的�
   assert.equal(JSON.parse(read('project.config.json')).appid, c.appId)
   assert.equal(JSON.parse(read('app.json')).window.navigationBarTitleText, c.fullName)
   assert.match(read('config.js'), /https:\/\/chenguang\.example\.com\/api/)
+  assert.match(read('components/floor-plan-map/index.wxss'), /white-space: nowrap;\n}\n$/) // 放得下“17-18”
   assert.match(read('utils/agreements.js'), /某某区晨光自习室（个体工商户）/)
   assert.ok(!fs.existsSync(path.join(out, 'assets/share-cover.jpg')))
 })
@@ -149,4 +150,12 @@ test('座位图打进服务器安装包，写错的座位图会报错', () => {
   assert.throws(() => load([seat('1', 300)]), /不在图片范围内：1/)
   assert.throws(() => load([seat('1')], { width: 100, height: 100 }), /比例要和图片一致/)
   assert.throws(() => load([]), /至少要有一个座位/)
+})
+
+test('客户用 islandspace.top 的子域名时，域名只替换一次', () => {
+  const out = temp()
+  buildMiniprogram(loadClient(withConfig({ domain: 'client.islandspace.top' })), out)
+  const config = fs.readFileSync(path.join(out, 'config.js'), 'utf8')
+  assert.match(config, /https:\/\/client\.islandspace\.top\/api/)
+  assert.doesNotMatch(config, /client\.client|\/\/islandspace/)
 })
