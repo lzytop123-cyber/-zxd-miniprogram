@@ -132,15 +132,15 @@ const SEAT_STYLE = {
 .floor--image:not(.floor--drawn) .seat-chip {
   --seat-face: #3a8765;
   --seat-edge: #276549;
-  width: 48rpx;
-  height: 36rpx;
-  margin: 26rpx 1rpx;
-  border-radius: 10rpx;
+  width: 60rpx;
+  height: 38rpx;
+  margin: 14rpx 24rpx;
+  border-radius: 12rpx;
   box-shadow: 0 3rpx 0 var(--seat-edge);
 }
 
 .floor--image:not(.floor--drawn) .seat-chip-label {
-  font-size: 20rpx;
+  font-size: 22rpx;
 }
 
 .floor--image:not(.floor--drawn) .seat-chip.reserved {
@@ -173,20 +173,20 @@ const SEAT_STYLE = {
 .floor--image:not(.floor--drawn) .seat-chip--left,
 .floor--image:not(.floor--drawn) .seat-chip--right {
   flex-direction: row;
-  margin: 26rpx 1rpx;
+  margin: 16rpx 6rpx;
 }
 
 .seat-part {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 50rpx;
+  width: 46rpx;
   height: 42rpx;
 }
 
 .seat-chip--left .seat-part,
 .seat-chip--right .seat-part {
-  height: 34rpx;
+  height: 42rpx;
 }
 
 .seat-part-line {
