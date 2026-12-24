@@ -188,6 +188,7 @@ def _seed_client_seats(db) -> None:
                     "seat_id": seat.id,
                     "x_pct": spot["x"] / data["width"] * 100,
                     "y_pct": spot["y"] / data["height"] * 100,
+                    "orient": spot.get("orient", "up"),
                 }
             )
     image = UPLOADS_DIR / "seat-maps" / "initial.png"

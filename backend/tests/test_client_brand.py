@@ -75,7 +75,7 @@ def test_client_seat_map_is_created_once_and_store_stays_closed(tmp_path):
     (source / "floor.png").write_bytes(b"png")
     zones = [
         {"name": "大厅", "seats": [{"code": "1", "x": 50, "y": 25}, {"code": "2", "x": 100, "y": 25}]},
-        {"name": "隔间", "seats": [{"code": "3-4", "type": "double", "x": 150, "y": 75}]},
+        {"name": "隔间", "seats": [{"code": "3-4", "type": "double", "orient": "down", "x": 150, "y": 75}]},
     ]
     (source / "seat_map.json").write_text(json.dumps({"width": 200, "height": 100, "zones": zones}), encoding="utf-8")
     run_python(tmp_path, SEED_WITH_MAP, CLIENT_ENV)
@@ -89,6 +89,7 @@ def test_client_seat_map_is_created_once_and_store_stays_closed(tmp_path):
     assert (tmp_path / "uploads" / image.removeprefix("/static/")).read_bytes() == b"png"
     assert [(m["seat_id"], m["x_pct"], m["y_pct"]) for m in json.loads(markers)] == [
         (seats[0][0], 25, 25), (seats[1][0], 50, 25), (seats[2][0], 75, 75)]
+    assert [m["orient"] for m in json.loads(markers)] == ["up", "up", "down"]
     assert db.execute("select status, seat_map_mode from stores").fetchall() == [(0, "image")]
 
 

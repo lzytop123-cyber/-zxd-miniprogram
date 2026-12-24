@@ -159,7 +159,7 @@ test('客户用 islandspace.top 的子域名时，域名只替换一次', () => 
   assert.doesNotMatch(config, /client\.client|\/\/islandspace/)
 })
 
-test('客户的双人位在同一个座位块里写上“2个座位”，单人位不写', () => {
+test('客户的双人位画成两个座位块，点哪个都选中同一个座位', () => {
   const out = temp()
   buildMiniprogram(loadClient(example), out)
   const read = (f) => fs.readFileSync(path.join(out, f), 'utf8')
@@ -167,8 +167,12 @@ test('客户的双人位在同一个座位块里写上“2个座位”，单人�
   vm.runInNewContext(read('utils/seat-map-image.js'), { module })
   const seats = [{ id: 1, seat_code: '1', seat_type: 'standard' }, { id: 2, seat_code: '17-18', seat_type: 'double' }]
   const markers = module.exports.buildImageMarkers(seats.map((s) => ({ seat_id: s.id, x_pct: 1, y_pct: 1 })), seats)
-  assert.deepEqual(Array.from(markers, (m) => m.seat_type), ['standard', 'double'])
-  const chip = read('components/floor-plan-map/index.wxml').match(/<view class="seat-chip [\s\S]*?<\/view>/)[0]
-  assert.match(chip, /wx:if="{{seat\.seat_type === 'double'}}"[^>]*>2个座位</)
-  assert.match(read('components/floor-plan-map/index.wxss'), /white-space: nowrap/)
+  assert.equal(markers.length, 2)
+  assert.equal(markers[0].parts, null)
+  assert.deepEqual(Array.from(markers[1].parts), ['17', '18'])
+  const [down] = module.exports.buildImageMarkers([{ seat_id: 2, x_pct: 1, y_pct: 1, orient: 'down' }], seats)
+  assert.deepEqual(Array.from(down.parts), ['18', '17'])
+  // 两个座位块和“2个座位”都在同一个带点击事件的座位里
+  const anchor = read('components/floor-plan-map/index.wxml').split('class="seat-anchor')[1]
+  assert.match(anchor, /catchtap="onTap"[\s\S]*wx:for="{{seat\.parts}}"[\s\S]*2个座位[\s\S]*<view wx:else class="seat-chip/)
 })

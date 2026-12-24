@@ -115,32 +115,56 @@ function swap(file, text, pairs) {
 }
 
 /**
- * 座位块原来是固定宽度，“17-18”这样的编号放不下，客户版按内容加宽。
- * 双人位（seat_type 为 double）在同一个座位块里写上“2个座位”，整条都能点。
+ * 双人位（seat_type 为 double，编号写成“17-18”）画成两个座位块，下面写“2个座位”。
+ * 它们在同一个可点区域里，点哪里都是选整个双人位。orient 为 up 时从上到下排，
+ * down 时从下到上排，left 或 right 时横着排。
  */
 const DOUBLE_SEAT = {
   'components/floor-plan-map/index.wxss': (file, text) => `${text}
-.floor--image:not(.floor--drawn) .seat-chip {
-  width: auto;
-  min-width: 34rpx;
-  padding: 0 5rpx;
+.seat-unit--double {
+  flex-direction: column;
+  gap: 10rpx;
 }
 
-.floor--image:not(.floor--drawn) .seat-chip-label {
+.seat-unit--left,
+.seat-unit--right {
+  flex-direction: row;
+  gap: 6rpx;
+}
+
+.seat-unit--double .desk-bar {
+  display: none;
+}
+
+.seat-note {
+  font-size: 15rpx;
+  line-height: 1;
   white-space: nowrap;
-}
-
-.floor--image:not(.floor--drawn) .seat-chip-note {
-  margin-left: 8rpx;
-  font-weight: 500;
+  color: #456052;
 }
 `,
   'components/floor-plan-map/index.wxml': (file, text) => {
-    const end = '">{{seat.map_label}}</text>\n'
-    return swap(file, text, [[end, `${end}                <text wx:if="{{seat.seat_type === 'double'}}" class="seat-chip-label seat-chip-note">2个座位</text>\n`]])
+    const unit = "{{seat.has_curtain?'seat-unit--curtain':''}}"
+    const chip = "<view class=\"seat-chip {{seat.status}} {{selectedId===seat.id?'is-selected':''}}\">"
+    return swap(file, text, [
+      [unit, `${unit} {{seat.parts?'seat-unit--double seat-unit--'+seat.orient:''}}`],
+      [chip, `<block wx:if="{{seat.parts}}">
+                <view wx:for="{{seat.parts}}" wx:for-item="part" wx:key="*this" class="seat-chip {{seat.status}} {{selectedId===seat.id?'is-selected':''}}">
+                  <text class="seat-chip-label {{selectedId===seat.id ? 'seat-chip-label--active' : ''}}">{{part}}</text>
+                </view>
+                <text class="seat-note">2个座位</text>
+              </block>
+              ${chip.replace('<view', '<view wx:else')}`],
+    ])
   },
   'utils/seat-map-image.js': (file, text) => swap(file, text, [
-    ["      has_outlet: seat.has_outlet,\n", "      has_outlet: seat.has_outlet,\n      seat_type: seat.seat_type,\n"],
+    ['function buildImageMarkers(', `function doubleParts(code, orient) {
+  const parts = String(code).split('-')
+  return orient === 'down' ? parts.reverse() : parts
+}
+
+function buildImageMarkers(`],
+    ["      has_outlet: seat.has_outlet,\n", "      has_outlet: seat.has_outlet,\n      parts: seat.seat_type === 'double' ? doubleParts(code, m.orient) : null,\n"],
   ]),
 }
 
