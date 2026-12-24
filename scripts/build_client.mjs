@@ -34,6 +34,7 @@ export function loadSeatMap(file) {
   if (!seats.length) problems.push('至少要有一个座位')
   if (zones.some((z) => !z.name)) problems.push('每个区域都要有 name')
   const codes = seats.map((s) => s.code)
+  if (seats.some((s) => s.type === 'double' && !/^[^-]+-[^-]+$/.test(s.code))) problems.push('双人位的 code 要写成“17-18”这样')
   if (codes.some((code) => typeof code !== 'string' || !code.trim())) problems.push('每个座位都要有 code')
   const repeated = codes.filter((code, i) => codes.indexOf(code) !== i)
   if (repeated.length) problems.push(`座位号重复：${repeated.join('、')}`)
@@ -115,39 +116,56 @@ function swap(file, text, pairs) {
 }
 
 /**
- * 双人位（seat_type 为 double，编号写成“17-18”）画成两个座位块。
- * 它们在同一个可点区域里，点哪里都是选整个双人位。orient 为 up 时从上到下排，
- * down 时从下到上排，left 或 right 时横着排。
+ * 双人位（seat_type 为 double，编号写成“17-18”）画成一个连起来的座位块，两个编号中间一条细线。
+ * 整块是一个座位，一起选中、一起变色。orient 为 up 时从上到下排，down 时从下到上排，left 或 right 时横着排。
  */
 const DOUBLE_SEAT = {
   'components/floor-plan-map/index.wxss': (file, text) => `${text}
-.seat-unit--double {
+.floor--image:not(.floor--drawn) .seat-chip--double {
   flex-direction: column;
-  gap: 20rpx;
+  width: auto;
+  height: auto;
 }
 
-.seat-unit--left,
-.seat-unit--right {
+.floor--image:not(.floor--drawn) .seat-chip--left,
+.floor--image:not(.floor--drawn) .seat-chip--right {
   flex-direction: row;
-  gap: 14rpx;
 }
 
-.seat-unit--double .desk-bar {
-  display: none;
+.seat-part {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38rpx;
+  height: 36rpx;
+}
+
+.seat-chip--left .seat-part,
+.seat-chip--right .seat-part {
+  height: 25rpx;
+}
+
+.seat-part-line {
+  align-self: stretch;
+  min-width: 1rpx;
+  min-height: 1rpx;
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.reserved .seat-part-line,
+.occupied .seat-part-line {
+  background: rgba(107, 78, 19, 0.4);
 }
 `,
   'components/floor-plan-map/index.wxml': (file, text) => {
-    const unit = "{{seat.has_curtain?'seat-unit--curtain':''}}"
     const chip = "<view class=\"seat-chip {{seat.status}} {{selectedId===seat.id?'is-selected':''}}\">"
-    return swap(file, text, [
-      [unit, `${unit} {{seat.parts?'seat-unit--double seat-unit--'+seat.orient:''}}`],
-      [chip, `<block wx:if="{{seat.parts}}">
-                <view wx:for="{{seat.parts}}" wx:for-item="part" wx:key="*this" class="seat-chip {{seat.status}} {{selectedId===seat.id?'is-selected':''}}">
-                  <text class="seat-chip-label {{selectedId===seat.id ? 'seat-chip-label--active' : ''}}">{{part}}</text>
-                </view>
-              </block>
-              ${chip.replace('<view', '<view wx:else')}`],
-    ])
+    const label = (part) => `<view class="seat-part"><text class="seat-chip-label {{selectedId===seat.id ? 'seat-chip-label--active' : ''}}">{{seat.parts[${part}]}}</text></view>`
+    return swap(file, text, [[chip, `<view wx:if="{{seat.parts}}" class="seat-chip seat-chip--double seat-chip--{{seat.orient}} {{seat.status}} {{selectedId===seat.id?'is-selected':''}}">
+                ${label(0)}
+                <view class="seat-part-line"></view>
+                ${label(1)}
+              </view>
+              ${chip.replace('<view', '<view wx:else')}`]])
   },
   'utils/seat-map-image.js': (file, text) => swap(file, text, [
     ['function buildImageMarkers(', `function doubleParts(code, orient) {

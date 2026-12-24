@@ -149,6 +149,7 @@ test('座位图打进服务器安装包，写错的座位图会报错', () => {
   assert.throws(() => load([seat('1', 300)]), /不在图片范围内：1/)
   assert.throws(() => load([seat('1')], { width: 100, height: 100 }), /比例要和图片一致/)
   assert.throws(() => load([]), /至少要有一个座位/)
+  assert.throws(() => load([{ ...seat('17'), type: 'double' }]), /双人位的 code/)
 })
 
 test('客户用 islandspace.top 的子域名时，域名只替换一次', () => {
@@ -159,7 +160,7 @@ test('客户用 islandspace.top 的子域名时，域名只替换一次', () => 
   assert.doesNotMatch(config, /client\.client|\/\/islandspace/)
 })
 
-test('客户的双人位画成两个座位块，点哪个都选中同一个座位', () => {
+test('客户的双人位画成一个连起来的座位块，两个编号都在', () => {
   const out = temp()
   buildMiniprogram(loadClient(example), out)
   const read = (f) => fs.readFileSync(path.join(out, f), 'utf8')
@@ -172,7 +173,7 @@ test('客户的双人位画成两个座位块，点哪个都选中同一个座�
   assert.deepEqual(Array.from(markers[1].parts), ['17', '18'])
   const [down] = module.exports.buildImageMarkers([{ seat_id: 2, x_pct: 1, y_pct: 1, orient: 'down' }], seats)
   assert.deepEqual(Array.from(down.parts), ['18', '17'])
-  // 两个座位块都在同一个带点击事件的座位里
-  const anchor = read('components/floor-plan-map/index.wxml').split('class="seat-anchor')[1]
-  assert.match(anchor, /catchtap="onTap"[\s\S]*wx:for="{{seat\.parts}}"[\s\S]*<view wx:else class="seat-chip/)
+  const double = read('components/floor-plan-map/index.wxml').split('wx:if="{{seat.parts}}"')[1].split('<view wx:else class="seat-chip')
+  assert.equal(double.length, 2)
+  assert.match(double[0], /seat-chip--double[\s\S]*seat\.parts\[0\][\s\S]*seat\.parts\[1\]/)
 })
