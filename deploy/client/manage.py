@@ -6,11 +6,13 @@
     PY=/opt/zxd-pro/backend/venv/bin/python
     $PY manage.py check      # 只读检查，不改任何东西
     $PY manage.py install    # 安装或更新；更新前先备份，启动失败自动退回
+    $PY manage.py secrets    # 逐项填客户的密钥，输入时不显示，直接回车跳过
     $PY manage.py backup     # 备份客户数据库（安装后每天自动运行一次）
 
 客户的系统有自己的目录、系统用户、数据库、端口、Redis 分库和 Nginx 配置文件。
 本工具不修改 /opt/zxd-pro、zxd-backend 服务和知行岛的 Nginx 配置。
 """
+import getpass
 import json
 import os
 import pwd
@@ -49,6 +51,15 @@ MAX_MEMORY_MB = 400
 MIN_MEMORY_MB = 450
 MIN_DISK_MB = 2000
 KEEP_BACKUPS = 14
+
+
+SECRETS = (
+    ("WX_APP_SECRET", "客户小程序的 AppSecret"),
+    ("TTLOCK_CLIENT_ID", "通通锁开放平台应用的 client_id"),
+    ("TTLOCK_CLIENT_SECRET", "通通锁开放平台应用的 client_secret"),
+    ("TTLOCK_USERNAME", "管理客户门锁的通通锁账号"),
+    ("TTLOCK_PASSWORD", "这个通通锁账号的密码"),
+)
 
 
 class Stop(Exception):
@@ -236,6 +247,41 @@ def updated_env():
         key = line.split("=", 1)[0].strip()
         lines.append(f"{key}={left.pop(key)}" if key in left else line)
     return "\n".join(lines + [f"{k}={v}" for k, v in left.items()]) + "\n"
+
+
+def fill_secrets():
+    """密钥只在服务器上输入，不显示、不打印。微信支付的证书和密钥要另外放。"""
+    if os.geteuid() != 0:
+        raise Stop("请用 root 运行")
+    if not sys.stdin.isatty():
+        raise Stop("要本人在服务器终端里运行，才能输入密钥")
+    if not ENV.is_file():
+        raise Stop("还没有安装，请先运行 install")
+    now, new = read_env(ENV), {}
+    say("粘贴后按回车；屏幕上不会显示内容。不改的直接按回车。")
+    for key, label in SECRETS:
+        value = getpass.getpass(f"{label}（{'已填' if now.get(key) else '未填'}）：").strip()
+        if not value:
+            continue
+        if "${" in value or not value.isprintable():
+            raise Stop(f"{label}里有不能识别的字符，什么都没有保存")
+        new[key] = value
+        say(f"  收到 {len(value)} 个字符")
+    if not new:
+        say("没有改动")
+        return
+    escaped = {k: "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'" for k, v in new.items()}
+    lines = []
+    for line in ENV.read_text(encoding="utf-8-sig").splitlines():
+        key = line.split("=", 1)[0].strip()
+        lines.append(f"{key}={escaped.pop(key)}" if key in escaped else line)
+    write(ENV, "\n".join(lines + [f"{k}={v}" for k, v in escaped.items()]) + "\n", 0o600)
+    shutil.chown(ENV, ID, ID)
+    run("systemctl", "restart", SERVICE)
+    checks = healthy()
+    if checks is None or checks["database"] != "ok" or checks["redis"] != "ok":
+        raise Stop(f"已保存，但客户后端没有正常启动。用 journalctl -u {SERVICE} -n 50 看原因")
+    say(f"已保存 {len(new)} 项，客户后端已重启")
 
 
 def service_unit():
@@ -495,7 +541,7 @@ def setup_nginx():
 
 
 def main():
-    commands = {"check": check, "install": install, "backup": backup}
+    commands = {"check": check, "install": install, "secrets": fill_secrets, "backup": backup}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         print(__doc__)
         return 2

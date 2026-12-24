@@ -73,7 +73,7 @@ $PY manage.py install
 然后：
 
 1. 按提示申请 HTTPS 证书，再运行一次 `install`。
-2. 编辑 `/opt/<id>/backend/.env`，填客户的 AppSecret、支付、门锁和团购。支付证书放 `/opt/<id>/backend/certs/`。
+2. 运行 `$PY /opt/<id>/manage.py secrets`，填客户的 AppSecret 和门锁密钥，输入时不显示。支付和团购编辑 `/opt/<id>/backend/.env` 填，支付证书放 `/opt/<id>/backend/certs/`。
 3. 再运行一次 `install`，让设置生效。
 4. 用 `.env` 里的 `ADMIN_USERNAME`、`ADMIN_PASSWORD` 登录 `https://<domain>`，填门店、价格和门锁，核对座位图（没打包座位图的在这里建座位），最后把门店改成营业。
 
