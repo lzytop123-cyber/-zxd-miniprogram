@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.prod import block_mock_in_production
 from app.core.worker_route import in_worker
 from app.db.session import get_db
@@ -581,7 +582,7 @@ async def pay(
                 body.order_no,
                 reservation.final_price or Decimal("0"),
                 user.openid,
-                f"知行岛自习室-{reservation.order_no}",
+                f"{settings.brand_full}-{reservation.order_no}",
                 attach=attach,
                 pay_account=pay_account,
             )

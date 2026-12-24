@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.prod import block_mock_in_production
 from app.core.static_url import public_static_path
 from app.db.session import get_db
@@ -178,7 +179,7 @@ def recharge(
     db.add(order)
     db.commit()
     pay_params = WechatPayService.create_jsapi_order(
-        order_no, body.amount, user.openid, f"知行岛余额充值-{body.amount}元"
+        order_no, body.amount, user.openid, f"{settings.brand_name}余额充值-{body.amount}元"
     )
     return ResponseModel(
         data={"order_no": order_no, "wechat_pay": pay_params, "mock_recharge_url": f"/api/user/recharge/{order_no}/mock"}

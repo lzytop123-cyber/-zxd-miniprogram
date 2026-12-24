@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models import PointLog, User
 
 INVITE_REWARD_INVITER = 50
@@ -10,7 +11,7 @@ INVITE_REWARD_INVITEE = 20
 def ensure_invite_code(db: Session, user: User) -> str:
     if user.invite_code:
         return user.invite_code
-    user.invite_code = f"ZXD{user.id:05d}"
+    user.invite_code = f"{settings.invite_code_prefix}{user.id:05d}"
     db.flush()
     return user.invite_code
 

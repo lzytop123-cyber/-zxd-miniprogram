@@ -1,0 +1,67 @@
+# 给新客户开一套系统
+
+代码只有这一份。每个客户一个配置文件，打包时生成客户自己的小程序、后台和服务器安装包。
+知行岛的 `miniprogram/` 和 `admin-web/` 源文件不会被改动。
+
+## 1. 客户先准备好
+
+- 用自己的营业执照注册并认证的小程序：AppID、AppSecret
+- 微信支付商户号，已绑定这个 AppID：商户号、证书、APIv3 密钥
+- 小程序后台添加通通锁插件 `wx43d5971c94455481`
+- 通通锁开放平台账号
+- 团购核销账号（云老板或云飞，用到才需要）
+- 分享封面图（可以没有）
+
+这些密钥只填在服务器的 `.env` 里，不要写进配置文件，也不要提交到 GitHub。
+
+## 2. 写配置并打包
+
+复制 `clients/example.json` 改成客户的，例如 `clients/chenguang.json`：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 小写英文，用作服务器目录、服务和系统用户的名字，定了就不要改 |
+| `brandName` / `fullName` | 短店名 / 小程序全名 |
+| `brandEn` | 登录页的英文名 |
+| `operatorName` | 营业执照上的名称，写进用户协议和隐私政策 |
+| `invitePrefix` | 邀请码开头，2 到 6 个大写字母 |
+| `shareImage` | 分享封面图，相对配置文件的路径；留空时微信用页面截图 |
+| `domain` | 客户系统的域名，要解析到服务器，后台和接口共用 |
+| `port` / `redisDb` | 每个客户都要不同。8000、8001 和 Redis 0 已占用 |
+| `features` | 第一次安装时的功能开关，以后在服务器 `.env` 里改 |
+
+```
+cd admin-web && npm install && cd ..
+node scripts/build_client.mjs clients/chenguang.json
+```
+
+结果在 `dist/clients/<id>/`。副本里还有知行岛的店名、域名或 AppID 时会报错停止。
+
+## 3. 装到服务器
+
+把 `<id>-server.tar.gz` 传到服务器，用 root 运行：
+
+```
+mkdir -p /root/<id> && tar -xzf <id>-server.tar.gz -C /root/<id>
+cd /root/<id>/server
+PY=/opt/zxd-pro/backend/venv/bin/python
+$PY manage.py check      # 只读，确认不会和知行岛冲突
+$PY manage.py install
+```
+
+然后：
+
+1. 按提示申请 HTTPS 证书，再运行一次 `install`。
+2. 编辑 `/opt/<id>/backend/.env`，填客户的 AppSecret、支付、门锁和团购。支付证书放 `/opt/<id>/backend/certs/`。
+3. 再运行一次 `install`，让设置生效。
+4. 用 `.env` 里的 `ADMIN_USERNAME`、`ADMIN_PASSWORD` 登录 `https://<domain>`，填门店、座位、价格和门锁，最后把门店改成营业。
+
+更新版本：重新打包、上传，再运行 `install`。数据库、`.env`、证书和上传的图片都会保留，启动失败会自动退回上一版。
+每天 04:20 自动备份数据库到 `/opt/<id>/backups/`，保留最近 14 份。备份和数据库在同一台服务器上，要防机器损坏还得另存一份。
+
+## 4. 上传小程序
+
+微信开发者工具打开 `dist/clients/<id>/miniprogram` 并上传。
+在客户的小程序后台把 `https://<domain>` 加到 request、uploadFile 和 downloadFile 合法域名。
+
+提审前请客户核对用户协议和隐私政策，并按实际情况填写《用户隐私保护指引》。

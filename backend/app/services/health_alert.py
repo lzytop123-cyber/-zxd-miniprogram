@@ -33,7 +33,7 @@ def maybe_send_health_alert(db: Session) -> dict:
         return {"sent": False, "reason": "cooldown", "status": result.get("status")}
 
     payload = {
-        "text": f"[知行岛] 健康检查异常: status={result.get('status')}, checks={result.get('checks')}",
+        "text": f"[{settings.brand_name}] 健康检查异常: status={result.get('status')}, checks={result.get('checks')}",
         "status": result.get("status"),
         "checks": result.get("checks"),
         "timestamp": result.get("timestamp"),

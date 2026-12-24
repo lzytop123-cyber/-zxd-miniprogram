@@ -136,11 +136,31 @@ def _ensure_weekly_pricing(db, store: Store) -> bool:
     return True
 
 
+def _seed_client(db) -> None:
+    """其他客户的新库：只建管理员和一家停业的空门店，不带知行岛的地址、价格、座位、团购和门锁。"""
+    if not db.scalar(select(AdminUser).limit(1)):
+        db.add(
+            AdminUser(
+                username=settings.admin_username,
+                password_hash=hash_password(settings.admin_password),
+                name="系统管理员",
+            )
+        )
+    if not db.scalar(select(Store).limit(1)):
+        db.add(Store(name=settings.brand_full, status=0, seat_map_mode="image"))
+    _ensure_carousel_settings(db)
+
+
 def seed():
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         run_schema_migrations(db)
+        if not settings.is_default_brand:
+            _seed_client(db)
+            db.commit()
+            print("Seed completed.")
+            return
         if not db.scalar(select(Store).limit(1)):
             store = Store(
                 name="知行岛·自习室",

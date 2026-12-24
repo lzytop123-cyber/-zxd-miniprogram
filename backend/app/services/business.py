@@ -600,7 +600,7 @@ async def create_ble_keys_for_reservation(db: Session, reservation: Reservation)
                 lock,
                 key_start,
                 key_end,
-                f"知行岛-{reservation.order_no}",
+                f"{settings.brand_name}-{reservation.order_no}",
             )
         except ValueError as e:
             if not lock.lock_data:

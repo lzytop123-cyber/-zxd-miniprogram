@@ -1,0 +1,90 @@
+"""给其他客户单独部署时的品牌、空库和团购核销保护；以及知行岛默认值不变。"""
+
+import asyncio
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.core.config import Settings, settings
+from app.services import yunlaoban
+
+BACKEND = Path(__file__).resolve().parents[1]
+CLIENT_ENV = {
+    "BRAND_NAME": "晨光",
+    "BRAND_FULL_NAME": "晨光自习室",
+    "ASSISTANT_NAME": "小晨",
+    "INVITE_CODE_PREFIX": "CG",
+    "KNOWLEDGE_FILE": "./data/knowledge.md",
+}
+
+
+def run_python(tmp_path, code, extra):
+    env = {k: v for k, v in os.environ.items() if k not in CLIENT_ENV}
+    env.update(extra, PYTHONPATH=str(BACKEND), DATABASE_URL=f"sqlite:///{tmp_path}/t.db", PYTHONIOENCODING="utf-8")
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+SHOW = """
+import json
+from types import SimpleNamespace
+from app.main import app
+from app.api.routes import admin, user
+from app.api.routes.assistant import intro
+from app.services import assistant, douyin, points
+u = SimpleNamespace(id=7, invite_code=None, nickname="甲")
+points.ensure_invite_code(SimpleNamespace(flush=lambda: None), u)
+print(json.dumps([app.title, user.DEFAULT_NICKNAME, admin.DEFAULT_NICKNAME, u.invite_code,
+    intro(u).data.greeting.split("\\n")[0], str(assistant.KNOWLEDGE_PATH.name), assistant.load_knowledge()[:12]]))
+"""
+
+
+def test_default_brand_is_unchanged(tmp_path):
+    assert json.loads(run_python(tmp_path, SHOW, {})) == [
+        "知行岛自习室预约系统 API", "知行岛学员", "知行岛学员", "ZXD00007",
+        "Hi 甲，我是知行岛学习助手小岛 🌱", "zhixingdao_kb.md", "# 知行岛自习室 · 知",
+    ]
+
+
+def test_client_brand_replaces_every_name(tmp_path):
+    assert json.loads(run_python(tmp_path, SHOW, CLIENT_ENV)) == [
+        "晨光自习室预约系统 API", "晨光学员", "晨光学员", "CG00007",
+        "Hi 甲，我是晨光学习助手小晨 🌱", "knowledge.md", "",
+    ]
+
+
+def test_full_name_defaults_to_brand_name():
+    assert Settings(_env_file=None, brand_name="晨光").brand_full == "晨光自习室"
+
+
+def test_client_database_starts_empty_and_closed(tmp_path):
+    seed = "from scripts.seed import seed; seed(); seed()"
+    run_python(tmp_path, seed, CLIENT_ENV)
+    db = sqlite3.connect(tmp_path / "t.db")
+    assert db.execute("select name, address, wifi_password, status from stores").fetchall() == [("晨光自习室", None, None, 0)]
+    for table in ("pricing_rules", "seats", "ble_locks", "meituan_deal_mapping", "home_banners"):
+        assert db.execute(f"select count(*) from {table}").fetchone()[0] == 0, table
+    assert db.execute("select count(*) from admin_users").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("provider", ["auto", "meituan", "mock"])
+def test_production_without_credentials_never_accepts_a_made_up_voucher(monkeypatch, provider):
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "coupon_provider", provider)
+    monkeypatch.setattr(settings, "yunlaoban_client_id", "")
+    service = yunlaoban.YunlaobanService
+    for call in (service.prepare(1, "1234567893"), service.consume(1, "1234567893", "x"), service.prepare_and_consume(1, "1234567893")):
+        with pytest.raises(ValueError, match="还没有开通团购核销"):
+            asyncio.run(call)
+
+
+def test_development_keeps_mock_vouchers(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "yunlaoban_client_id", "")
+    assert asyncio.run(yunlaoban.YunlaobanService.prepare(1, "1234567893"))

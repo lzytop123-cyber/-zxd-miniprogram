@@ -46,7 +46,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="知行岛自习室预约系统 API",
+    title=f"{settings.brand_full}预约系统 API",
     description="微信小程序 + 后台管理系统后端",
     version="1.0.2",
     lifespan=lifespan,

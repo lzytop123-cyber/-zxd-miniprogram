@@ -1599,7 +1599,7 @@ class AdminStudyGoalUpdateRequest(BaseModel):
     study_goal: str | None = None
 
 
-DEFAULT_NICKNAME = "知行岛学员"
+DEFAULT_NICKNAME = settings.default_nickname
 
 
 def _needs_profile_setup(user: User) -> bool:
@@ -2802,7 +2802,7 @@ def get_knowledge_admin(_: object = Depends(get_current_admin)):
     return ResponseModel(
         data={
             "content": content,
-            "path": "backend/app/knowledge/zhixingdao_kb.md",
+            "path": settings.knowledge_file or "backend/app/knowledge/zhixingdao_kb.md",
             "chars": len(content),
             "documents": knowledge_rag.list_documents(),
             "rag": knowledge_rag.rag_stats(),

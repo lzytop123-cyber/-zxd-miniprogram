@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+/**
+ * 给其他自习室客户生成一套独立的小程序、管理后台和服务器安装包。
+ *
+ *   node scripts/build_client.mjs clients/<客户>.json
+ *
+ * 知行岛自己的源文件不会被改动：这里只读取源文件，把替换后的副本写到 dist/clients/<id>/。
+ * 副本里只要还留有知行岛的店名、域名或 AppID，就会报错停止。
+ */
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const TEXT = /\.(js|json|wxml|wxss|wxs|ts|vue|css|html|svg)$/
+const LEFTOVER = /岛|zhixing|islandspace|zxd|wx4d3a834429fc6538|千峰|理工大|融创/i
+
+export function loadClient(file) {
+  const c = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const problems = []
+  const need = (ok, text) => ok || problems.push(text)
+  const plain = (v) => typeof v === 'string' && v.trim() !== '' && !/['"`\\<>{}$\r\n]/.test(v)
+  need(/^[a-z][a-z0-9-]{1,19}$/.test(c.id || ''), 'id 只能用小写字母、数字和短横线，字母开头，2 到 20 位')
+  need(!/^zxd/.test(c.id || ''), 'id 不能以 zxd 开头，那是知行岛自己用的')
+  for (const key of ['brandName', 'fullName', 'brandEn', 'operatorName', 'assistantName', 'shareTitle']) {
+    need(plain(c[key]), `${key} 必填，且不能含引号、尖括号等符号`)
+  }
+  need(/^[A-Z]{2,6}$/.test(c.invitePrefix || '') && c.invitePrefix !== 'ZXD', 'invitePrefix 要 2 到 6 个大写字母，不能是 ZXD')
+  need(/^wx[0-9a-f]{16}$/.test(c.appId || ''), 'appId 格式不对')
+  need(c.appId !== 'wx4d3a834429fc6538', 'appId 是知行岛的，要换成客户自己的')
+  need(/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(c.domain || ''), 'domain 只写域名，不带 https://')
+  need(!/^(www\.)?islandspace\.top$/.test(c.domain || ''), 'domain 是知行岛正在用的，要换一个（可以用它的子域名）')
+  need(Number.isInteger(c.port) && c.port > 8001 && c.port < 65536, 'port 要大于 8001（8000 是知行岛的，8001 是 AI 精批的）')
+  need(Number.isInteger(c.redisDb) && c.redisDb >= 1 && c.redisDb <= 15, 'redisDb 要在 1 到 15 之间（0 是知行岛的）')
+  if (problems.length) throw new Error(`${file} 有问题：\n- ${problems.join('\n- ')}`)
+  c.shareImagePath = c.shareImage ? path.resolve(path.dirname(file), c.shareImage) : ''
+  return c
+}
+
+/** 按顺序替换，长的在前。 */
+export function rebrand(text, c) {
+  const initial = [...c.brandName][0]
+  const pairs = [
+    ['https://islandspace.top', `https://${c.domain}`],
+    ['islandspace.top', c.domain],
+    ['wx4d3a834429fc6538', c.appId],
+    ['zxd-miniprogram', `${c.id}-miniprogram`],
+    ['ZHIXINGDAO · ZIXISHI', c.brandEn],
+    ['沉浸自习，来知行岛', c.shareTitle],
+    ['知行岛自习室运营方', c.operatorName],
+    ['知行岛·自习室', c.fullName],
+    ['知行岛自习室', c.fullName],
+    ['知行岛自习空间', c.fullName],
+    ['知行岛友', `${c.brandName}学员`],
+    ['知行岛', c.brandName],
+    ['岛民', '学员'],
+    ['岛内学员', '店内学员'],
+    ['同岛学员', '同店学员'],
+    ['避免误核销到千峰等第一家店', '避免误核销到第一家店'],
+    ['>岛<', `>${initial}<`],
+  ]
+  return pairs.reduce((s, [from, to]) => s.split(from).join(to), text)
+}
+
+function assertClean(text, name, c) {
+  // 客户自己的名称和域名可能碰巧含有这些字，先去掉再查
+  const own = [c.domain, c.fullName, c.operatorName, c.shareTitle, c.brandName, c.brandEn]
+  const rest = own.reduce((s, v) => s.split(v).join(''), text)
+  const bad = rest.split('\n').find((line) => LEFTOVER.test(line))
+  if (bad) {
+    const at = bad.search(LEFTOVER)
+    throw new Error(`${name} 里还有知行岛的内容：${bad.slice(Math.max(0, at - 40), at + 60).trim()}`)
+  }
+}
+
+const git = (...args) => execFileSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8' })
+const tracked = (dir) => git('ls-files', '-z', dir).split('\0').filter(Boolean)
+
+function put(target, data) {
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, data)
+}
+
+export function buildMiniprogram(c, out) {
+  const skip = /^miniprogram\/(tests\/|project\.private\.config\.json|package(-lock)?\.json)/
+  for (const file of tracked('miniprogram').filter((f) => !skip.test(f))) {
+    const raw = fs.readFileSync(path.join(ROOT, file))
+    const target = path.join(out, path.relative('miniprogram', file))
+    if (!TEXT.test(file)) {
+      if (!file.endsWith('share-cover.jpg')) put(target, raw)
+      continue
+    }
+    let text = rebrand(raw.toString('utf8'), c)
+    if (file === 'miniprogram/utils/share.js') {
+      const line = "const SHARE_IMAGE = '/assets/share-cover.jpg'"
+      if (!text.includes(line)) throw new Error('utils/share.js 的分享图写法变了，请更新打包工具')
+      // 没给分享图时用微信默认的页面截图
+      text = text.replace(line, c.shareImagePath
+        ? `const SHARE_IMAGE = '/assets/share-cover${path.extname(c.shareImagePath)}'`
+        : 'const SHARE_IMAGE = undefined')
+    }
+    if (file === 'miniprogram/packageProfile/pages/profile/login.wxml') {
+      // 登录页的小岛图案换成店名首字
+      const mark = /<view class="welcome-mark">[\s\S]*?<\/view>\s*<\/view>/
+      if (!mark.test(text)) throw new Error('login.wxml 的登录页图案写法变了，请更新打包工具')
+      text = text.replace(mark, `<view class="login-logo" style="text-align:center">${[...c.brandName][0]}</view>`)
+    }
+    assertClean(text, file, c)
+    put(target, text)
+  }
+  if (c.shareImagePath) {
+    put(path.join(out, 'assets', `share-cover${path.extname(c.shareImagePath)}`), fs.readFileSync(c.shareImagePath))
+  }
+}
+
+export async function buildAdmin(c, out) {
+  const admin = path.join(ROOT, 'admin-web')
+  const viteEntry = path.join(admin, 'node_modules/vite/dist/node/index.js')
+  if (!fs.existsSync(viteEntry)) throw new Error('请先在 admin-web 目录运行 npm install')
+  const { build } = await import(pathToFileURL(viteEntry).href)
+  process.env.VITE_API_BASE = `https://${c.domain}/api`
+  const src = path.join(admin, 'src').split(path.sep).join('/')
+  await build({
+    root: admin,
+    logLevel: 'warn',
+    build: { outDir: out, emptyOutDir: true },
+    plugins: [{
+      name: 'client-brand',
+      enforce: 'pre',
+      transform(code, id) {
+        const file = id.split('?')[0].split(path.sep).join('/')
+        if (!file.startsWith(src)) return null
+        let text = code
+        if (file.endsWith('/router/index.ts')) {
+          // 软件推广页是 jerry 卖系统用的，客户后台不带
+          const landing = /^.*path: '\/landing'.*\r?\n/m
+          if (!landing.test(text)) throw new Error('推广页的路由写法变了，请更新打包工具')
+          text = text.replace(landing, '')
+        }
+        return { code: rebrand(text, c), map: null }
+      },
+      transformIndexHtml: { order: 'pre', handler: (html) => rebrand(html, c) },
+    }],
+  })
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)])
+  for (const file of walk(out).filter((f) => TEXT.test(f))) assertClean(fs.readFileSync(file, 'utf8'), file, c)
+}
+
+export function buildServer(c, out) {
+  const keep = /^backend\/(app\/(?!knowledge\/)|requirements\.txt$|scripts\/(init_production|seed|deploy_check|check_yunfei_store)\.py$)/
+  for (const file of tracked('backend').filter((f) => keep.test(f))) {
+    put(path.join(out, file), fs.readFileSync(path.join(ROOT, file)))
+  }
+  put(path.join(out, 'manage.py'), fs.readFileSync(path.join(ROOT, 'deploy/client/manage.py')))
+  const { shareImagePath, ...info } = c
+  put(path.join(out, 'client.json'), JSON.stringify({ ...info, commit: git('rev-parse', 'HEAD').trim() }, null, 2) + '\n')
+}
+
+async function main() {
+  const file = process.argv[2]
+  if (!file) throw new Error('用法：node scripts/build_client.mjs clients/<客户>.json')
+  const c = loadClient(path.resolve(file))
+  const changed = git('status', '--porcelain', '--untracked-files=no').trim()
+  if (changed) console.warn('注意：有还没提交的改动，也会打进客户的包里。')
+  const out = path.join(ROOT, 'dist/clients', c.id)
+  fs.rmSync(out, { recursive: true, force: true })
+  buildMiniprogram(c, path.join(out, 'miniprogram'))
+  buildServer(c, path.join(out, 'server'))
+  await buildAdmin(c, path.join(out, 'server/admin'))
+  execFileSync('tar', ['-czf', `${c.id}-server.tar.gz`, 'server'], { cwd: out })
+  console.log(`已生成 ${path.relative(ROOT, out)}：`)
+  console.log('  miniprogram/            用微信开发者工具打开并上传')
+  console.log(`  ${c.id}-server.tar.gz   传到服务器安装，步骤见 docs/NEW-CLIENT.md`)
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => { console.error(err.message); process.exit(1) })
+}

@@ -13,6 +13,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_env: str = "development"
+    # 品牌：给其他客户单独部署时在 .env 里改，默认是知行岛
+    brand_name: str = "知行岛"
+    # 留空时为“品牌名 + 自习室”
+    brand_full_name: str = ""
+    assistant_name: str = "小岛"
+    invite_code_prefix: str = "ZXD"
+    # AI 助手的门店知识文档，留空用知行岛自带的那份
+    knowledge_file: str = ""
     secret_key: str = "change-me"
     base_url: str = "http://localhost:8000"
     # 小程序/商户审核中：生产环境仍允许 dev 登录与 mock 支付（未配置 WX 凭证时）
@@ -166,6 +174,18 @@ class Settings(BaseSettings):
     knowledge_rag_top_k: int = 5
     knowledge_chunk_size: int = 600
     knowledge_chunk_overlap: int = 80
+
+    @property
+    def brand_full(self) -> str:
+        return self.brand_full_name.strip() or f"{self.brand_name}自习室"
+
+    @property
+    def default_nickname(self) -> str:
+        return f"{self.brand_name}学员"
+
+    @property
+    def is_default_brand(self) -> bool:
+        return self.brand_name == "知行岛"
 
     @property
     def assistant_configured(self) -> bool:
