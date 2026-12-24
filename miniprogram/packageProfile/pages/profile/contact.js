@@ -2,6 +2,7 @@ const { request } = require('../../../utils/request')
 const { resolveStaticUrl } = require('../../../config')
 const { getUserLocation, isLocationDenied, formatDistance } = require('../../../utils/location')
 const { chooseContactStore } = require('../../../utils/contact-store')
+const { showPrivacyError } = require('../../../utils/privacy')
 
 Page({
   data: { stores: [], selectedStore: null, posterUrl: '', loading: true, locating: false, error: '', locationHint: '可手动选择门店', hint: '' },
@@ -69,12 +70,7 @@ Page({
         if (res.statusCode !== 200 || !res.tempFilePath) return wx.showToast({ title: '图片下载失败，请重试', icon: 'none' })
         wx.saveImageToPhotosAlbum({ filePath: res.tempFilePath,
           success: () => wx.showToast({ title: '已保存', icon: 'success' }),
-          fail: err => {
-            if (/cancel/.test(err.errMsg || '')) return
-            if (/auth|deny/.test(err.errMsg || '')) {
-              wx.showModal({ title: '需要相册权限', content: '允许保存到相册后可保存二维码', confirmText: '去设置', success: r => { if (r.confirm) wx.openSetting({}) } })
-            } else wx.showToast({ title: '保存失败，请重试', icon: 'none' })
-          }
+          fail: err => showPrivacyError(err, '保存二维码', { onSetting: () => wx.openSetting({}) })
         })
       },
       fail: () => { wx.hideLoading(); wx.showToast({ title: '图片下载失败，请重试', icon: 'none' }) }

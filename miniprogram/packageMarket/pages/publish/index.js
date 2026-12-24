@@ -6,6 +6,7 @@ const {
   uploadMarketImage,
   absUrl,
 } = require('../../utils/market')
+const { showPrivacyError } = require('../../../utils/privacy')
 
 Page({
   data: {
@@ -133,6 +134,7 @@ Page({
           wx.hideLoading()
         }
       },
+      fail: (err) => showPrivacyError(err, '选择图片'),
     })
   },
 

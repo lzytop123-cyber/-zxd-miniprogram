@@ -1,4 +1,5 @@
 const { request, routes, guardMarketplace } = require('../../utils/market')
+const { copyText } = require('../../../utils/privacy')
 
 Page({
   data: {
@@ -128,10 +129,7 @@ Page({
     const id = e.currentTarget.dataset.id
     const row = this.data.revealed[id]
     if (!row || !row.reveal_value) return
-    wx.setClipboardData({
-      data: String(row.reveal_value),
-      success: () => wx.showToast({ title: '已复制', icon: 'success' }),
-    })
+    copyText(row.reveal_value)
   },
 
   goDetail(e) {

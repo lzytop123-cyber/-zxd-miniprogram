@@ -2,6 +2,7 @@ const auth = require('../../../utils/auth')
 const { request, invalidateCache } = require('../../../utils/request')
 const { normalizeUser, pickAvatarDisplay } = require('../../../utils/user')
 const { peekPendingInvite, clearPendingInvite } = require('../../../utils/share')
+const { canUseChooseAvatar, pickAvatarFromAlbum, shouldUseAlbum } = require('../../utils/avatar-picker')
 
 const GOAL_OPTIONS = [
   { value: 'kaoyan', label: '考研' },
@@ -43,7 +44,7 @@ Page({
     avatarUploading: false,
     saving: false,
     phoneLogging: false,
-    canUseChooseAvatar: typeof wx.canIUse === 'function' ? wx.canIUse('button.open-type.chooseAvatar') : true,
+    canUseChooseAvatar: canUseChooseAvatar(),
     goalOptions: GOAL_OPTIONS,
   },
 
@@ -234,59 +235,27 @@ Page({
   async onChooseAvatar(e) {
     const avatarUrl = e?.detail?.avatarUrl
     if (!avatarUrl) {
-      // 安卓或隐私未就绪时自动回退相册选择，确保点击一定有响应
-      this.chooseAvatarFromAlbum()
+      this.onChooseAvatarError(e)
       return
     }
     await this._uploadAvatarFile(avatarUrl)
   },
 
-  onChooseAvatarError() {
+  onChooseAvatarError(e) {
+    if (!shouldUseAlbum(e?.detail)) return
     this.setData({ canUseChooseAvatar: false })
-    this.chooseAvatarFromAlbum()
+    return this.chooseAvatarFromAlbum()
   },
 
-  chooseAvatarFromAlbum() {
+  async chooseAvatarFromAlbum() {
     if (this.data.avatarUploading) return
-    const pick = typeof wx.chooseMedia === 'function'
-      ? () => new Promise((resolve, reject) => {
-        wx.chooseMedia({
-          count: 1,
-          mediaType: ['image'],
-          sourceType: ['album', 'camera'],
-          sizeType: ['compressed'],
-          success: (res) => resolve(res?.tempFiles?.[0]?.tempFilePath || ''),
-          fail: reject,
-        })
-      })
-      : () => new Promise((resolve, reject) => {
-        wx.chooseImage({
-          count: 1,
-          sizeType: ['compressed'],
-          sourceType: ['album', 'camera'],
-          success: (res) => resolve(res?.tempFilePaths?.[0] || ''),
-          fail: reject,
-        })
-      })
-
-    pick()
-      .then((filePath) => {
-        if (filePath) return this._uploadAvatarFile(filePath)
-      })
-      .catch((err) => {
-        const msg = String((err && err.errMsg) || '')
-        if (msg.includes('cancel')) return
-        if (msg.includes('privacy') || msg.includes('scope')) {
-          wx.showModal({
-            title: '提示',
-            content: '当前环境暂未开启头像相册权限，可直接点击下方「开始使用」使用默认头像进入。',
-            showCancel: false,
-            confirmColor: '#2D6A4F',
-          })
-          return
-        }
-        wx.showToast({ title: '可直接使用默认头像继续', icon: 'none' })
-      })
+    const filePath = await pickAvatarFromAlbum()
+    if (filePath) {
+      await this._uploadAvatarFile(filePath)
+      return
+    }
+    // 没选成时恢复微信头像入口，下次点击仍可使用微信头像
+    this.setData({ canUseChooseAvatar: canUseChooseAvatar() })
   },
 
   async _uploadAvatarFile(avatarUrl) {

@@ -1,5 +1,6 @@
 const { request } = require('../../../utils/request')
 const { uploadWrongbookImage, decorateQuestion } = require('../../utils/wrongbook')
+const { showPrivacyError } = require('../../../utils/privacy')
 
 Page({
   data: {
@@ -137,6 +138,7 @@ Page({
           })
         }
       },
+      fail: (err) => showPrivacyError(err, '选择图片'),
     })
   },
 

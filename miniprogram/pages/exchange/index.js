@@ -2,6 +2,7 @@ const { request, invalidateCache } = require('../../utils/request')
 const auth = require('../../utils/auth')
 const routes = require('../../utils/routes')
 const { pickExchangeStore } = require('./utils/storePick')
+const { showPrivacyError } = require('../../utils/privacy')
 
 Page({
   data: {
@@ -107,9 +108,7 @@ Page({
         }
         this.setData({ code: text, errorMsg: '' })
       },
-      fail: () => {
-        wx.showToast({ title: '无法读取剪贴板', icon: 'none' })
-      },
+      fail: (err) => showPrivacyError(err, '粘贴券码'),
     })
   },
 
@@ -133,9 +132,7 @@ Page({
       const res = await pickAndScanVoucher()
       this._applyScanResult(res)
     } catch (e) {
-      const msg = e.errMsg || e.message || ''
-      if (msg.includes('cancel') || msg.includes('fail cancel')) return
-      wx.showToast({ title: '扫码失败', icon: 'none' })
+      showPrivacyError(e, '扫码')
     } finally {
       this.setData({ scanning: false })
     }
