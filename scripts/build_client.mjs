@@ -116,33 +116,73 @@ function swap(file, text, pairs) {
 }
 
 /**
+ * 客户版的座位样式：座位块更大、更好点，已约和使用中分两种颜色。
  * 双人位（seat_type 为 double，编号写成“17-18”）画成一个连起来的座位块，两个编号中间一条细线。
  * 整块是一个座位，一起选中、一起变色。orient 为 up 时从上到下排，down 时从下到上排，left 或 right 时横着排。
  */
-const DOUBLE_SEAT = {
+const SEAT_STYLE = {
+  // 标题和下面的提示原来会挤在一起
+  'pages/store/seats.wxss': (file, text) => `${text}\n.seat-head {\n  margin-bottom: 20rpx;\n}\n`,
   'components/floor-plan-map/index.wxss': (file, text) => `${text}
+/* 外边距也能点，手指不用对得很准 */
+.floor--image:not(.floor--drawn) .seat-chip {
+  --seat-face: #3a8765;
+  --seat-edge: #276549;
+  width: 48rpx;
+  height: 36rpx;
+  margin: 26rpx 1rpx;
+  border-radius: 10rpx;
+  box-shadow: 0 3rpx 0 var(--seat-edge);
+}
+
+.floor--image:not(.floor--drawn) .seat-chip-label {
+  font-size: 20rpx;
+}
+
+.floor--image:not(.floor--drawn) .seat-chip.reserved {
+  --seat-face: #f6dfa6;
+  --seat-edge: #c79f45;
+}
+
+.floor--image:not(.floor--drawn) .seat-chip.occupied {
+  --seat-face: #d3d9d5;
+  --seat-edge: #a3afa8;
+}
+
+.floor--image:not(.floor--drawn) .seat-chip.occupied .seat-chip-label {
+  color: #55635b;
+}
+
+.floor--image:not(.floor--drawn) .seat-chip.is-selected {
+  --seat-face: #12352a;
+  --seat-edge: #12352a;
+  box-shadow: 0 0 0 4rpx #fff, 0 0 0 7rpx #12352a;
+}
+
 .floor--image:not(.floor--drawn) .seat-chip--double {
   flex-direction: column;
   width: auto;
   height: auto;
+  margin: 8rpx 20rpx;
 }
 
 .floor--image:not(.floor--drawn) .seat-chip--left,
 .floor--image:not(.floor--drawn) .seat-chip--right {
   flex-direction: row;
+  margin: 26rpx 1rpx;
 }
 
 .seat-part {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 38rpx;
-  height: 36rpx;
+  width: 50rpx;
+  height: 42rpx;
 }
 
 .seat-chip--left .seat-part,
 .seat-chip--right .seat-part {
-  height: 25rpx;
+  height: 34rpx;
 }
 
 .seat-part-line {
@@ -154,7 +194,7 @@ const DOUBLE_SEAT = {
 
 .reserved .seat-part-line,
 .occupied .seat-part-line {
-  background: rgba(107, 78, 19, 0.4);
+  background: rgba(70, 60, 30, 0.3);
 }
 `,
   'components/floor-plan-map/index.wxml': (file, text) => {
@@ -252,7 +292,7 @@ export function buildMiniprogram(c, out) {
     }
     let text = rebrand(raw.toString('utf8'), c)
     const name = path.posix.relative('miniprogram', file)
-    if (DOUBLE_SEAT[name]) text = DOUBLE_SEAT[name](file, text)
+    if (SEAT_STYLE[name]) text = SEAT_STYLE[name](file, text)
     if (file === 'miniprogram/utils/share.js') {
       const line = "const SHARE_IMAGE = '/assets/share-cover.jpg'"
       if (!text.includes(line)) throw new Error('utils/share.js 的分享图写法变了，请更新打包工具')
