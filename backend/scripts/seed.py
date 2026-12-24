@@ -1,7 +1,10 @@
 """Database seed script for development."""
 
+import json
+import shutil
 from datetime import date, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select, text
 
@@ -10,6 +13,7 @@ from app.core.security import hash_password
 from app.db.session import Base, SessionLocal, engine
 from app.services.schema_migrate import run_schema_migrations
 from app.services.seat_setup import ensure_store_seats
+from app.services.store_seat_maps import UPLOADS_DIR, publish_draft_map, save_draft_map
 from app.data.deal_templates import DEAL_MAPPING_TEMPLATES
 from app.models import (
     AdminUser,
@@ -23,9 +27,13 @@ from app.models import (
     RewardType,
     Seat,
     Store,
+    StoreSeatMap,
     User,
     Zone,
 )
+
+# 打包时放进来的客户座位图；没有这个目录就不建座位
+CLIENT_SEAT_MAP = Path(__file__).resolve().parent / "seat_map"
 
 
 # 云老板验券返回的 dealId → 期限卡权益（美团后台 ID 可能不同，以验券返回为准）
@@ -148,7 +156,45 @@ def _seed_client(db) -> None:
         )
     if not db.scalar(select(Store).limit(1)):
         db.add(Store(name=settings.brand_full, status=0, seat_map_mode="image"))
+        db.flush()
+    _seed_client_seats(db)
     _ensure_carousel_settings(db)
+
+
+def _seed_client_seats(db) -> None:
+    """按客户的座位图建区域和座位并发布。店里已经有座位或座位图时不再动，以后都在后台改。"""
+    source = CLIENT_SEAT_MAP / "seat_map.json"
+    if not source.is_file() or db.scalar(select(Seat).limit(1)) or db.scalar(select(StoreSeatMap).limit(1)):
+        return
+    data = json.loads(source.read_text(encoding="utf-8"))
+    store = db.scalar(select(Store).order_by(Store.id).limit(1))
+    markers = []
+    for order, item in enumerate(data["zones"]):
+        zone = Zone(store_id=store.id, name=item["name"], type=item.get("type", "standard"), sort_order=order)
+        db.add(zone)
+        db.flush()
+        for spot in item["seats"]:
+            seat = Seat(store_id=store.id, zone_id=zone.id, seat_code=spot["code"], seat_type="standard", status=1)
+            db.add(seat)
+            db.flush()
+            markers.append(
+                {
+                    "seat_id": seat.id,
+                    "x_pct": spot["x"] / data["width"] * 100,
+                    "y_pct": spot["y"] / data["height"] * 100,
+                }
+            )
+    image = UPLOADS_DIR / "seat-maps" / "initial.png"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(CLIENT_SEAT_MAP / "floor.png", image)
+    save_draft_map(
+        db,
+        store.id,
+        image_path="/static/seat-maps/initial.png",
+        aspect_ratio=round(data["width"] / data["height"], 4),
+        markers=markers,
+    )
+    publish_draft_map(db, store.id, require_all_enabled=True)
 
 
 def seed():

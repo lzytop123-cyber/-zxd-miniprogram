@@ -29,10 +29,23 @@
 | `operatorName` | 营业执照上的名称，写进用户协议和隐私政策 |
 | `invitePrefix` | 邀请码开头，2 到 6 个大写字母 |
 | `shareImage` | 分享封面图，相对配置文件的路径；留空时微信用页面截图 |
+| `seatMap` | 座位图文件，相对配置文件的路径，格式见下；留空就以后在后台自己画 |
 | `domain` | 客户系统的域名，要解析到服务器，后台和接口共用 |
 | `port` / `redisDb` | 每个客户都要不同。8000、8001 和 Redis 0 已占用 |
 | `door` | `gateway` 是网关远程开门，`bluetooth` 是蓝牙插件 |
 | `features` | 第一次安装时的功能开关，以后在服务器 `.env` 里改 |
+
+座位图是一个 JSON 加一张 PNG 平面图。图上只画墙和桌子，不写座位号，座位号由小程序显示。`x`、`y` 是座位中心在图上的位置，按 `width`、`height` 的尺寸算：
+
+```
+{
+  "image": "floor.png", "width": 880, "height": 840,
+  "zones": [{ "name": "大厅", "seats": [{ "code": "1", "x": 165, "y": 450 }] }]
+}
+```
+
+它只在客户的库里还没有座位时写入一次，以后在后台改座位图，更新版本不会覆盖。
+这个仓库是公开的，客户真实的配置和座位图不要提交到这里。
 
 ```
 cd admin-web && npm install && cd ..
@@ -58,7 +71,7 @@ $PY manage.py install
 1. 按提示申请 HTTPS 证书，再运行一次 `install`。
 2. 编辑 `/opt/<id>/backend/.env`，填客户的 AppSecret、支付、门锁和团购。支付证书放 `/opt/<id>/backend/certs/`。
 3. 再运行一次 `install`，让设置生效。
-4. 用 `.env` 里的 `ADMIN_USERNAME`、`ADMIN_PASSWORD` 登录 `https://<domain>`，填门店、座位、价格和门锁，最后把门店改成营业。
+4. 用 `.env` 里的 `ADMIN_USERNAME`、`ADMIN_PASSWORD` 登录 `https://<domain>`，填门店、价格和门锁，核对座位图（没打包座位图的在这里建座位），最后把门店改成营业。
 
 网关开门还要做：门店管理里填准门店的经纬度（用高德坐标拾取器点大门），门锁管理里填通通锁的锁 ID。
 顾客的手机定位要在门店 200 米内才能开门，室内定位误差最多再放宽 100 米。距离在 `.env` 里用 `REMOTE_UNLOCK_RADIUS_M` 改。

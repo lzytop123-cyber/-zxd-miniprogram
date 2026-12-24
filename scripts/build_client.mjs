@@ -16,6 +16,33 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TEXT = /\.(js|json|wxml|wxss|wxs|ts|vue|css|html|svg)$/
 const LEFTOVER = /岛|zhixing|islandspace|zxd|wx4d3a834429fc6538|千峰|理工大|融创/i
 
+/** 座位图：一张不带座位号的 PNG 平面图，加上每个座位在图上的位置。第一次安装时写进客户的空库。 */
+export function loadSeatMap(file) {
+  const map = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const problems = []
+  const imagePath = path.resolve(path.dirname(file), map.image || '')
+  const png = map.image && fs.existsSync(imagePath) ? fs.readFileSync(imagePath) : null
+  if (!png || png.toString('latin1', 1, 4) !== 'PNG') {
+    problems.push('image 要是一张存在的 PNG 图片')
+  } else {
+    if (png.length > 2 * 1024 * 1024) problems.push('平面图不能超过 2MB')
+    const drawn = png.readUInt32BE(16) / png.readUInt32BE(20)
+    if (!(Math.abs(map.width / map.height - drawn) < 0.01)) problems.push('width 和 height 的比例要和图片一致')
+  }
+  const zones = Array.isArray(map.zones) ? map.zones : []
+  const seats = zones.flatMap((z) => z.seats || [])
+  if (!seats.length) problems.push('至少要有一个座位')
+  if (zones.some((z) => !z.name)) problems.push('每个区域都要有 name')
+  const codes = seats.map((s) => s.code)
+  if (codes.some((code) => typeof code !== 'string' || !code.trim())) problems.push('每个座位都要有 code')
+  const repeated = codes.filter((code, i) => codes.indexOf(code) !== i)
+  if (repeated.length) problems.push(`座位号重复：${repeated.join('、')}`)
+  const outside = seats.filter((s) => !(s.x >= 0 && s.x <= map.width && s.y >= 0 && s.y <= map.height))
+  if (outside.length) problems.push(`座位不在图片范围内：${outside.map((s) => s.code).join('、')}`)
+  if (problems.length) throw new Error(`${file} 有问题：\n- ${problems.join('\n- ')}`)
+  return { width: map.width, height: map.height, zones, imagePath }
+}
+
 export function loadClient(file) {
   const c = JSON.parse(fs.readFileSync(file, 'utf8'))
   const problems = []
@@ -35,6 +62,7 @@ export function loadClient(file) {
   need(Number.isInteger(c.redisDb) && c.redisDb >= 1 && c.redisDb <= 15, 'redisDb 要在 1 到 15 之间（0 是知行岛的）')
   need(['gateway', 'bluetooth'].includes(c.door), 'door 要写 gateway（网关远程开门）或 bluetooth（蓝牙插件）')
   if (problems.length) throw new Error(`${file} 有问题：\n- ${problems.join('\n- ')}`)
+  c.seatMapData = c.seatMap ? loadSeatMap(path.resolve(path.dirname(file), c.seatMap)) : null
   c.shareImagePath = c.shareImage ? path.resolve(path.dirname(file), c.shareImage) : ''
   return c
 }
@@ -228,7 +256,12 @@ export function buildServer(c, out) {
     put(path.join(out, file), fs.readFileSync(path.join(ROOT, file)))
   }
   put(path.join(out, 'manage.py'), fs.readFileSync(path.join(ROOT, 'deploy/client/manage.py')))
-  const { shareImagePath, ...info } = c
+  const { shareImagePath, seatMap, seatMapData, ...info } = c
+  if (seatMapData) {
+    const { imagePath, ...map } = seatMapData
+    put(path.join(out, 'backend/scripts/seat_map/seat_map.json'), JSON.stringify(map, null, 2) + '\n')
+    put(path.join(out, 'backend/scripts/seat_map/floor.png'), fs.readFileSync(imagePath))
+  }
   put(path.join(out, 'client.json'), JSON.stringify({ ...info, commit: git('rev-parse', 'HEAD').trim() }, null, 2) + '\n')
 }
 

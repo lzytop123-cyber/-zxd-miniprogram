@@ -59,6 +59,38 @@ def test_client_brand_replaces_every_name(tmp_path):
     ]
 
 
+SEED_WITH_MAP = """
+from pathlib import Path
+from scripts import seed
+from app.services import store_seat_maps
+seed.CLIENT_SEAT_MAP = Path("seat_map")
+seed.UPLOADS_DIR = store_seat_maps.UPLOADS_DIR = Path("uploads").resolve()
+seed.seed(); seed.seed()
+"""
+
+
+def test_client_seat_map_is_created_once_and_store_stays_closed(tmp_path):
+    source = tmp_path / "seat_map"
+    source.mkdir()
+    (source / "floor.png").write_bytes(b"png")
+    zones = [
+        {"name": "大厅", "seats": [{"code": "1", "x": 50, "y": 25}, {"code": "2", "x": 100, "y": 25}]},
+        {"name": "隔间", "seats": [{"code": "3", "x": 150, "y": 75}]},
+    ]
+    (source / "seat_map.json").write_text(json.dumps({"width": 200, "height": 100, "zones": zones}), encoding="utf-8")
+    run_python(tmp_path, SEED_WITH_MAP, CLIENT_ENV)
+
+    db = sqlite3.connect(tmp_path / "t.db")
+    seats = db.execute("select s.id, s.seat_code, z.name from seats s join zones z on z.id = s.zone_id order by s.id").fetchall()
+    assert [row[1:] for row in seats] == [("1", "大厅"), ("2", "大厅"), ("3", "隔间")]
+    [(state, image, markers)] = db.execute("select state, image_path, markers from store_seat_maps").fetchall()
+    assert state == "published"
+    assert (tmp_path / "uploads" / image.removeprefix("/static/")).read_bytes() == b"png"
+    assert [(m["seat_id"], m["x_pct"], m["y_pct"]) for m in json.loads(markers)] == [
+        (seats[0][0], 25, 25), (seats[1][0], 50, 25), (seats[2][0], 75, 75)]
+    assert db.execute("select status, seat_map_mode from stores").fetchall() == [(0, "image")]
+
+
 def test_full_name_defaults_to_brand_name():
     assert Settings(_env_file=None, brand_name="晨光").brand_full == "晨光自习室"
 

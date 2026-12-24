@@ -124,3 +124,29 @@ test('会和知行岛冲突的配置直接拒绝', () => {
     { port: 8000 }, { port: 8001 }, { redisDb: 0 }, { door: 'none' }, { invitePrefix: 'ZXD' }, { brandName: "a'b" },
   ]) assert.throws(() => loadClient(withConfig(bad)), /有问题/, JSON.stringify(bad))
 })
+
+test('座位图打进服务器安装包，写错的座位图会报错', () => {
+  const dir = temp()
+  const png = Buffer.alloc(33)
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(png)
+  png.writeUInt32BE(400, 16)
+  png.writeUInt32BE(200, 20)
+  fs.writeFileSync(path.join(dir, 'floor.png'), png)
+  const seat = (code, x = 10, y = 10) => ({ code, x, y })
+  const load = (seats, size = { width: 200, height: 100 }) => {
+    const file = path.join(dir, 'seats.json')
+    fs.writeFileSync(file, JSON.stringify({ image: 'floor.png', ...size, zones: [{ name: '大厅', seats }] }))
+    return loadClient(withConfig({ seatMap: file }))
+  }
+  const out = temp()
+  buildServer(load([seat('1'), seat('2', 20)]), out)
+  const packed = path.join(out, 'backend/scripts/seat_map')
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packed, 'seat_map.json'), 'utf8')).zones[0].seats.map((s) => s.code), ['1', '2'])
+  assert.ok(fs.readFileSync(path.join(packed, 'floor.png')).equals(png))
+  assert.ok(!('seatMapData' in JSON.parse(fs.readFileSync(path.join(out, 'client.json'), 'utf8'))))
+
+  assert.throws(() => load([seat('1'), seat('1')]), /座位号重复：1/)
+  assert.throws(() => load([seat('1', 300)]), /不在图片范围内：1/)
+  assert.throws(() => load([seat('1')], { width: 100, height: 100 }), /比例要和图片一致/)
+  assert.throws(() => load([]), /至少要有一个座位/)
+})
