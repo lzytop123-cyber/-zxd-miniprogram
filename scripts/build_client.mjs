@@ -33,6 +33,7 @@ export function loadClient(file) {
   need(!/^(www\.)?islandspace\.top$/.test(c.domain || ''), 'domain 是知行岛正在用的，要换一个（可以用它的子域名）')
   need(Number.isInteger(c.port) && c.port > 8001 && c.port < 65536, 'port 要大于 8001（8000 是知行岛的，8001 是 AI 精批的）')
   need(Number.isInteger(c.redisDb) && c.redisDb >= 1 && c.redisDb <= 15, 'redisDb 要在 1 到 15 之间（0 是知行岛的）')
+  need(typeof c.bluetoothPlugin === 'boolean', 'bluetoothPlugin 要写 true 或 false')
   if (problems.length) throw new Error(`${file} 有问题：\n- ${problems.join('\n- ')}`)
   c.shareImagePath = c.shareImage ? path.resolve(path.dirname(file), c.shareImage) : ''
   return c
@@ -74,6 +75,19 @@ function assertClean(text, name, c) {
   }
 }
 
+/** 客户的 AppID 没有通通锁插件权限时，去掉插件声明和调用；开门按钮显示提示、不能点。 */
+function removeBluetoothPlugin(file, text) {
+  if (file === 'miniprogram/app.json' || file === 'miniprogram/project.config.json') {
+    const json = JSON.parse(text)
+    delete json.plugins
+    delete json.simulatorPluginLibVersion
+    if (json.permission) delete json.permission['scope.bluetooth']
+    return JSON.stringify(json, null, 2) + '\n'
+  }
+  return text.split("requirePlugin('ttlock-plugin')").join('null')
+    .split("pluginHint: '插件接口不可用，请检查插件版本'").join("pluginHint: '请联系店长开门'")
+}
+
 const git = (...args) => execFileSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8' })
 const tracked = (dir) => git('ls-files', '-z', dir).split('\0').filter(Boolean)
 
@@ -105,6 +119,10 @@ export function buildMiniprogram(c, out) {
       const mark = /<view class="welcome-mark">[\s\S]*?<\/view>\s*<\/view>/
       if (!mark.test(text)) throw new Error('login.wxml 的登录页图案写法变了，请更新打包工具')
       text = text.replace(mark, `<view class="login-logo" style="text-align:center">${[...c.brandName][0]}</view>`)
+    }
+    if (!c.bluetoothPlugin) {
+      text = removeBluetoothPlugin(file, text)
+      if (/requirePlugin\(|ttlock-plugin/.test(text)) throw new Error(`${file} 里还在用通通锁插件，请更新打包工具`)
     }
     assertClean(text, file, c)
     put(target, text)

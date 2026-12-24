@@ -28,6 +28,20 @@ test('客户小程序用自己的 AppID、域名和店名，不带知行岛的�
   assert.ok(!fs.existsSync(path.join(out, 'assets/share-cover.jpg')))
 })
 
+test('没有通通锁插件权限时去掉插件，有权限时保留', () => {
+  for (const enabled of [false, true]) {
+    const out = temp()
+    buildMiniprogram(loadClient(withConfig({ bluetoothPlugin: enabled })), out)
+    const app = JSON.parse(fs.readFileSync(path.join(out, 'app.json'), 'utf8'))
+    const checkin = fs.readFileSync(path.join(out, 'pages/checkin/index.js'), 'utf8')
+    assert.equal('plugins' in app, enabled)
+    assert.equal('scope.bluetooth' in app.permission, enabled)
+    assert.ok(app.permission['scope.userLocation'])
+    assert.equal(checkin.includes('requirePlugin('), enabled)
+    assert.equal(checkin.includes('请联系店长开门'), !enabled)
+  }
+})
+
 test('服务器包不带知行岛的知识库、环境文件和测试', () => {
   const out = temp()
   buildServer(loadClient(example), out)
@@ -40,6 +54,6 @@ test('服务器包不带知行岛的知识库、环境文件和测试', () => {
 test('会和知行岛冲突的配置直接拒绝', () => {
   for (const bad of [
     { id: 'zxd-pro' }, { appId: 'wx4d3a834429fc6538' }, { domain: 'islandspace.top' },
-    { port: 8000 }, { port: 8001 }, { redisDb: 0 }, { invitePrefix: 'ZXD' }, { brandName: "a'b" },
+    { port: 8000 }, { port: 8001 }, { redisDb: 0 }, { bluetoothPlugin: undefined }, { invitePrefix: 'ZXD' }, { brandName: "a'b" },
   ]) assert.throws(() => loadClient(withConfig(bad)), /有问题/, JSON.stringify(bad))
 })

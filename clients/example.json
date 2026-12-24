@@ -12,6 +12,7 @@
   "domain": "chenguang.example.com",
   "port": 8010,
   "redisDb": 5,
+  "bluetoothPlugin": false,
   "features": {
     "studyAssistant": false,
     "marketplace": false
