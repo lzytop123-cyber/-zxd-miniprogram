@@ -93,6 +93,33 @@ def test_client_seat_map_is_created_once_and_store_stays_closed(tmp_path):
     assert db.execute("select status, seat_map_mode from stores").fetchall() == [(0, "image")]
 
 
+def test_new_package_updates_the_map_only_when_untouched(tmp_path):
+    source = tmp_path / "seat_map"
+    source.mkdir()
+    spot = {"code": "1", "x": 50, "y": 25}
+
+    def install(floor, **changes):
+        (source / "floor.png").write_bytes(floor)
+        data = {"width": 200, "height": 100, "zones": [{"name": "大厅", "seats": [{**spot, **changes}]}]}
+        (source / "seat_map.json").write_text(json.dumps(data), encoding="utf-8")
+        run_python(tmp_path, SEED_WITH_MAP, CLIENT_ENV)
+        db = sqlite3.connect(tmp_path / "t.db")
+        [(image, markers)] = db.execute("select image_path, markers from store_seat_maps where state = 'published'").fetchall()
+        assert db.execute("select count(*) from seats").fetchone()[0] == 1
+        return db, (tmp_path / "uploads" / image.removeprefix("/static/")).read_bytes(), json.loads(markers)[0]
+
+    install(b"old")
+    db, floor, marker = install(b"new", orient="down")
+    assert (floor, marker["orient"]) == (b"new", "down")
+
+    # 店长在后台挪过座位后，新安装包不能覆盖
+    moved = json.dumps([{**marker, "x_pct": 60}])
+    db.execute("update store_seat_maps set markers = ? where state = 'published'", (moved,))
+    db.commit()
+    _, floor, marker = install(b"newer")
+    assert (floor, marker["x_pct"]) == (b"new", 60)
+
+
 def test_full_name_defaults_to_brand_name():
     assert Settings(_env_file=None, brand_name="晨光").brand_full == "晨光自习室"
 

@@ -119,48 +119,99 @@ function swap(file, text, pairs) {
   }, text)
 }
 
+/** 图例只留可选、已选、不可选。后台和接口里的已约、使用中不变。 */
+function threeStates(file, text) {
+  const using = /^.*seat-dot occupied.*\r?\n/m
+  const booked = '<view class="seat-dot reserved"></view><text>已约</text>'
+  if (file.endsWith('booking/index.wxml') === using.test(text)) throw new Error(`${file} 的图例写法变了，请更新打包工具`)
+  return swap(file, text.replace(using, ''), [[booked, booked.replace('已约', '不可选')]])
+}
+
 /**
- * 客户版的座位样式：座位块更大、更好点，已约和使用中分两种颜色。
+ * 客户版的座位样式：座位像椅子，只用绿色和灰色。
  * 双人位（seat_type 为 double，编号写成“17-18”）画成一个连起来的座位块，两个编号中间一条细线。
  * 整块是一个座位，一起选中、一起变色。orient 为 up 时从上到下排，down 时从下到上排，left 或 right 时横着排。
+ * 单人位的 orient 是人面对的方向：up 是桌子在上、椅背在下，down 相反。双人位 right 是椅背在上，left 是椅背在下。
  */
 const SEAT_STYLE = {
   // 标题和下面的提示原来会挤在一起
   'pages/store/seats.wxss': (file, text) => `${text}\n.seat-head {\n  margin-bottom: 20rpx;\n}\n`,
+  'pages/store/seats.wxml': threeStates,
+  'packageProfile/pages/profile/change-seat.wxml': threeStates,
+  'pages/booking/index.wxml': threeStates,
+  'app.wxss': (file, text) => `${text}
+.seat-dot {
+  width: 28rpx;
+  height: 28rpx;
+  border-radius: 8rpx;
+}
+
+.seat-dot.available {
+  background: #fff;
+  border: 3rpx solid #2f7d5c;
+}
+
+.seat-dot.selected {
+  background: #2f7d5c;
+  border-color: #2f7d5c;
+  box-shadow: none;
+}
+
+.seat-dot.reserved {
+  background: #e3e6e4;
+  border-color: #d3d9d6;
+}
+`,
   'components/floor-plan-map/index.wxss': (file, text) => `${text}
-/* 外边距也能点，手指不用对得很准 */
+/* 座位画成椅子：方块是坐垫，外侧一条是椅背。外边距也能点，手指不用对得很准。
+   只用绿色和灰色：白底绿框可选，实心绿已选，灰色不可选（已约和使用中） */
 .floor--image:not(.floor--drawn) .seat-chip {
-  --seat-face: #3a8765;
-  --seat-edge: #276549;
+  --seat-face: #fff;
+  --seat-edge: #2f7d5c;
+  --seat-text: #22664a;
+  position: relative;
   width: 60rpx;
   height: 38rpx;
   margin: 14rpx 24rpx;
-  border-radius: 12rpx;
-  box-shadow: 0 3rpx 0 var(--seat-edge);
+  border: 3rpx solid var(--seat-edge);
+  border-radius: 10rpx;
+  box-shadow: none;
 }
 
-.floor--image:not(.floor--drawn) .seat-chip-label {
-  font-size: 22rpx;
+.floor--image:not(.floor--drawn) .seat-chip::before {
+  content: '';
+  position: absolute;
+  left: 2rpx;
+  right: 2rpx;
+  bottom: -14rpx;
+  height: 8rpx;
+  border-radius: 4rpx;
+  background: var(--seat-edge);
 }
 
-.floor--image:not(.floor--drawn) .seat-chip.reserved {
-  --seat-face: #f6dfa6;
-  --seat-edge: #c79f45;
+.orient-down .seat-chip::before,
+.orient-right .seat-chip::before {
+  top: -14rpx;
+  bottom: auto !important;
 }
 
+.floor--image:not(.floor--drawn) .seat-chip .seat-chip-label {
+  font-size: 24rpx;
+  color: var(--seat-text);
+}
+
+.floor--image:not(.floor--drawn) .seat-chip.reserved,
 .floor--image:not(.floor--drawn) .seat-chip.occupied {
-  --seat-face: #d3d9d5;
-  --seat-edge: #a3afa8;
-}
-
-.floor--image:not(.floor--drawn) .seat-chip.occupied .seat-chip-label {
-  color: #55635b;
+  --seat-face: #e3e6e4;
+  --seat-edge: #e3e6e4;
+  --seat-text: #98a29d;
 }
 
 .floor--image:not(.floor--drawn) .seat-chip.is-selected {
-  --seat-face: #12352a;
-  --seat-edge: #12352a;
-  box-shadow: 0 0 0 4rpx #fff, 0 0 0 7rpx #12352a;
+  --seat-face: #2f7d5c;
+  --seat-edge: #2f7d5c;
+  --seat-text: #fff;
+  box-shadow: none;
 }
 
 .floor--image:not(.floor--drawn) .seat-chip--double {
@@ -184,21 +235,12 @@ const SEAT_STYLE = {
   height: 42rpx;
 }
 
-.seat-chip--left .seat-part,
-.seat-chip--right .seat-part {
-  height: 42rpx;
-}
-
 .seat-part-line {
   align-self: stretch;
-  min-width: 1rpx;
-  min-height: 1rpx;
-  background: rgba(255, 255, 255, 0.45);
-}
-
-.reserved .seat-part-line,
-.occupied .seat-part-line {
-  background: rgba(70, 60, 30, 0.3);
+  min-width: 2rpx;
+  min-height: 2rpx;
+  background: var(--seat-text);
+  opacity: 0.35;
 }
 `,
   'components/floor-plan-map/index.wxml': (file, text) => {

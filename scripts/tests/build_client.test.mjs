@@ -184,3 +184,13 @@ test('没有营业执照名称时能打体验版，协议里写明待补', () =>
   assert.match(fs.readFileSync(path.join(out, 'utils/agreements.js'), 'utf8'), /晨光自习室运营方（营业执照名称待补）/)
   assert.throws(() => loadClient(withConfig({ operatorName: '<b>' })), /operatorName/)
 })
+
+test('客户版图例只有可选、已选、不可选，知行岛的源文件不变', () => {
+  const out = temp()
+  buildMiniprogram(loadClient(example), out)
+  for (const f of ['pages/store/seats.wxml', 'pages/booking/index.wxml', 'packageProfile/pages/profile/change-seat.wxml']) {
+    const labels = [...fs.readFileSync(path.join(out, f), 'utf8').matchAll(/seat-dot \w+"><\/view><text>([^<]+)</g)].map((m) => m[1])
+    assert.deepEqual(labels, ['可选', '已选', '不可选'], f)
+  }
+  assert.match(fs.readFileSync(path.join(ROOT, 'miniprogram/pages/store/seats.wxml'), 'utf8'), /使用中/)
+})
