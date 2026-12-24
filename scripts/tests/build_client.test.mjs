@@ -177,3 +177,10 @@ test('客户的双人位画成一个连起来的座位块，两个编号都在',
   assert.equal(double.length, 2)
   assert.match(double[0], /seat-chip--double[\s\S]*seat\.parts\[0\][\s\S]*seat\.parts\[1\]/)
 })
+
+test('没有营业执照名称时能打体验版，协议里写明待补', () => {
+  const out = temp()
+  buildMiniprogram(loadClient(withConfig({ operatorName: '' })), out)
+  assert.match(fs.readFileSync(path.join(out, 'utils/agreements.js'), 'utf8'), /晨光自习室运营方（营业执照名称待补）/)
+  assert.throws(() => loadClient(withConfig({ operatorName: '<b>' })), /operatorName/)
+})

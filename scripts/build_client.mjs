@@ -51,9 +51,10 @@ export function loadClient(file) {
   const plain = (v) => typeof v === 'string' && v.trim() !== '' && !/['"`\\<>{}$\r\n]/.test(v)
   need(/^[a-z][a-z0-9-]{1,19}$/.test(c.id || ''), 'id 只能用小写字母、数字和短横线，字母开头，2 到 20 位')
   need(!/^zxd/.test(c.id || ''), 'id 不能以 zxd 开头，那是知行岛自己用的')
-  for (const key of ['brandName', 'fullName', 'brandEn', 'operatorName', 'assistantName', 'shareTitle']) {
+  for (const key of ['brandName', 'fullName', 'brandEn', 'assistantName', 'shareTitle']) {
     need(plain(c[key]), `${key} 必填，且不能含引号、尖括号等符号`)
   }
+  need(!c.operatorName || plain(c.operatorName), 'operatorName 不能含引号、尖括号等符号')
   need(/^[A-Z]{2,6}$/.test(c.invitePrefix || '') && c.invitePrefix !== 'ZXD', 'invitePrefix 要 2 到 6 个大写字母，不能是 ZXD')
   need(/^wx[0-9a-f]{16}$/.test(c.appId || ''), 'appId 格式不对')
   need(c.appId !== 'wx4d3a834429fc6538', 'appId 是知行岛的，要换成客户自己的')
@@ -64,6 +65,9 @@ export function loadClient(file) {
   need(['gateway', 'bluetooth'].includes(c.door), 'door 要写 gateway（网关远程开门）或 bluetooth（蓝牙插件）')
   if (problems.length) throw new Error(`${file} 有问题：\n- ${problems.join('\n- ')}`)
   c.seatMapData = c.seatMap ? loadSeatMap(path.resolve(path.dirname(file), c.seatMap)) : null
+  // 执照名称还没拿到时可以先打体验版；协议里明写“待补”，提审前一眼能看到
+  c.draft = !c.operatorName
+  if (c.draft) c.operatorName = `${c.fullName}运营方（营业执照名称待补）`
   c.shareImagePath = c.shareImage ? path.resolve(path.dirname(file), c.shareImage) : ''
   return c
 }
@@ -385,6 +389,7 @@ async function main() {
   buildServer(c, path.join(out, 'server'))
   await buildAdmin(c, path.join(out, 'server/admin'))
   execFileSync('tar', ['-czf', `${c.id}-server.tar.gz`, 'server'], { cwd: out })
+  if (c.draft) console.warn('注意：还没有填 operatorName（营业执照名称），这个包只能做体验版，不能提审。')
   console.log(`已生成 ${path.relative(ROOT, out)}：`)
   console.log('  miniprogram/            用微信开发者工具打开并上传')
   console.log(`  ${c.id}-server.tar.gz   传到服务器安装，步骤见 docs/NEW-CLIENT.md`)
