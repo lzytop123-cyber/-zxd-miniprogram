@@ -6,6 +6,7 @@ from decimal import Decimal
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models import (
     BillType,
     CardSource,
@@ -775,7 +776,9 @@ def reservation_display_meta(
     if seat_obj:
         from app.services.seat_setup import seat_code_to_slot, zone_name_by_slot
 
-        zone_name = zone_name_by_slot(seat_code_to_slot(seat_obj.seat_code))
+        # 按座位号查区域只适合知行岛的固定布局，其他客户的 1 号座位有自己的区域
+        if settings.is_default_brand:
+            zone_name = zone_name_by_slot(seat_code_to_slot(seat_obj.seat_code))
         if not zone_name and seat_obj.zone_id:
             zone = (
                 zones_map.get(seat_obj.zone_id)

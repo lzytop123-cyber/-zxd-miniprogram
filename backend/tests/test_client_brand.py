@@ -122,3 +122,18 @@ def test_development_keeps_mock_vouchers(monkeypatch):
     monkeypatch.setattr(settings, "app_env", "development")
     monkeypatch.setattr(settings, "yunlaoban_client_id", "")
     assert asyncio.run(yunlaoban.YunlaobanService.prepare(1, "1234567893"))
+
+
+@pytest.mark.parametrize("brand, expected", [("知行岛", None), ("晨光", "大厅")])
+def test_order_list_shows_the_clients_own_zone(monkeypatch, brand, expected):
+    from types import SimpleNamespace
+
+    from app.models import BillType
+    from app.services.booking import reservation_display_meta
+    from app.services.seat_setup import zone_name_by_slot
+
+    monkeypatch.setattr(settings, "brand_name", brand)
+    seat = SimpleNamespace(seat_code="1", zone_id=5)
+    order = SimpleNamespace(bill_type=BillType.hourly, pay_status=0, pay_type=None, period_card_id=None, seat_id=1)
+    meta = reservation_display_meta(None, order, seat=seat, zones_map={5: SimpleNamespace(name="大厅")}, cards_map={})
+    assert meta["zone_name"] == (expected or zone_name_by_slot(1))

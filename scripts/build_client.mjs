@@ -115,7 +115,7 @@ function swap(file, text, pairs) {
 }
 
 /**
- * 双人位（seat_type 为 double，编号写成“17-18”）画成两个座位块，下面写“2个座位”。
+ * 双人位（seat_type 为 double，编号写成“17-18”）画成两个座位块。
  * 它们在同一个可点区域里，点哪里都是选整个双人位。orient 为 up 时从上到下排，
  * down 时从下到上排，left 或 right 时横着排。
  */
@@ -123,24 +123,17 @@ const DOUBLE_SEAT = {
   'components/floor-plan-map/index.wxss': (file, text) => `${text}
 .seat-unit--double {
   flex-direction: column;
-  gap: 10rpx;
+  gap: 20rpx;
 }
 
 .seat-unit--left,
 .seat-unit--right {
   flex-direction: row;
-  gap: 6rpx;
+  gap: 14rpx;
 }
 
 .seat-unit--double .desk-bar {
   display: none;
-}
-
-.seat-note {
-  font-size: 15rpx;
-  line-height: 1;
-  white-space: nowrap;
-  color: #456052;
 }
 `,
   'components/floor-plan-map/index.wxml': (file, text) => {
@@ -152,7 +145,6 @@ const DOUBLE_SEAT = {
                 <view wx:for="{{seat.parts}}" wx:for-item="part" wx:key="*this" class="seat-chip {{seat.status}} {{selectedId===seat.id?'is-selected':''}}">
                   <text class="seat-chip-label {{selectedId===seat.id ? 'seat-chip-label--active' : ''}}">{{part}}</text>
                 </view>
-                <text class="seat-note">2个座位</text>
               </block>
               ${chip.replace('<view', '<view wx:else')}`],
     ])

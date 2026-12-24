@@ -172,7 +172,7 @@ test('客户的双人位画成两个座位块，点哪个都选中同一个座�
   assert.deepEqual(Array.from(markers[1].parts), ['17', '18'])
   const [down] = module.exports.buildImageMarkers([{ seat_id: 2, x_pct: 1, y_pct: 1, orient: 'down' }], seats)
   assert.deepEqual(Array.from(down.parts), ['18', '17'])
-  // 两个座位块和“2个座位”都在同一个带点击事件的座位里
+  // 两个座位块都在同一个带点击事件的座位里
   const anchor = read('components/floor-plan-map/index.wxml').split('class="seat-anchor')[1]
-  assert.match(anchor, /catchtap="onTap"[\s\S]*wx:for="{{seat\.parts}}"[\s\S]*2个座位[\s\S]*<view wx:else class="seat-chip/)
+  assert.match(anchor, /catchtap="onTap"[\s\S]*wx:for="{{seat\.parts}}"[\s\S]*<view wx:else class="seat-chip/)
 })
