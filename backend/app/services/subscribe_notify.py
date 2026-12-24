@@ -118,7 +118,7 @@ def _send_and_consume(
 def _reservation_location_label(db: Session, reservation: Reservation) -> str:
     store = db.get(Store, reservation.store_id)
     seat = db.get(Seat, reservation.seat_id)
-    store_name = (store.name if store else "知行岛自习室").strip()
+    store_name = (store.name if store else settings.brand_full).strip()
     seat_code = (seat.seat_code if seat else "").strip()
     label = f"{store_name} {seat_code}".strip()
     return label[:20]

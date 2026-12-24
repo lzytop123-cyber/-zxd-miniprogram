@@ -124,6 +124,14 @@ class WechatService:
         return result
 
 
+class TTLockError(ValueError):
+    """通通锁明确返回的失败，code 是它的错误码。"""
+
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
+
+
 class TTLockService:
     BASE_URL = "https://cnapi.ttlock.com"
 
@@ -135,7 +143,11 @@ class TTLockService:
     def _api_error(data: dict, default: str = "TTLock 请求失败") -> None:
         code = data.get("errcode", data.get("errorCode", 0))
         if code not in (0, None, "0"):
-            raise ValueError(data.get("errmsg") or data.get("description") or default)
+            try:
+                number = int(code)
+            except (TypeError, ValueError):
+                number = None
+            raise TTLockError(data.get("errmsg") or data.get("description") or default, number)
 
     @staticmethod
     async def get_access_token() -> str:
@@ -190,6 +202,8 @@ class TTLockService:
     @staticmethod
     async def remote_unlock(lock_id: str) -> dict:
         """通过 WiFi 网关远程开锁（个体户可用，无需小程序蓝牙插件）。"""
+        if settings.is_production and not settings.ttlock_client_id:
+            raise ValueError("还没有配置通通锁账号，门没有打开")
         if not settings.ttlock_client_id or not lock_id:
             return {"mock": True}
         token = await TTLockService.get_access_token()
@@ -585,6 +599,8 @@ def update_study_title(user: User, total_minutes: int) -> None:
 
 
 async def create_ble_keys_for_reservation(db: Session, reservation: Reservation) -> list[BleKey]:
+    if settings.customer_unlock_mode == "remote":
+        return []  # 网关开门用不到蓝牙钥匙
     locks = db.scalars(
         select(BleLock).where(BleLock.store_id == reservation.store_id, BleLock.status == 1)
     ).all()
@@ -600,7 +616,7 @@ async def create_ble_keys_for_reservation(db: Session, reservation: Reservation)
                 lock,
                 key_start,
                 key_end,
-                f"知行岛-{reservation.order_no}",
+                f"{settings.brand_name}-{reservation.order_no}",
             )
         except ValueError as e:
             if not lock.lock_data:

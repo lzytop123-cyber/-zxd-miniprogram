@@ -25,7 +25,7 @@ def fail(msg: str) -> None:
 
 def main() -> int:
     errors = 0
-    print("知行岛 deploy_check（非微信）\n")
+    print(f"{settings.brand_name} deploy_check（非微信）\n")
 
     if not settings.is_production:
         fail("APP_ENV 必须为 production")

@@ -1,0 +1,21 @@
+{
+  "id": "example",
+  "brandName": "晨光",
+  "fullName": "晨光自习室",
+  "brandEn": "CHENGUANG STUDY",
+  "operatorName": "某某区晨光自习室（个体工商户）",
+  "assistantName": "小晨",
+  "invitePrefix": "CG",
+  "shareTitle": "沉浸自习，来晨光",
+  "shareImage": "",
+  "seatMap": "",
+  "appId": "wx0000000000000000",
+  "domain": "chenguang.example.com",
+  "port": 8010,
+  "redisDb": 5,
+  "door": "gateway",
+  "features": {
+    "studyAssistant": false,
+    "marketplace": false
+  }
+}

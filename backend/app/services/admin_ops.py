@@ -48,6 +48,7 @@ from app.services.card_service import (
     issue_period_card,
     period_pass_days,
 )
+from app.services.remote_door import is_remote_mode, lock_for_reservation
 from app.services.store_hours import OFFICE_NIGHT_USAGE_RULE
 
 CARD_TYPE_LABELS = {
@@ -239,10 +240,12 @@ async def admin_remote_unlock(db: Session, reservation: Reservation) -> dict:
             BleKey.status == 1,
         )
     )
-    if not ble_key:
+    if ble_key:
+        lock = db.get(BleLock, ble_key.lock_id)
+    elif is_remote_mode():
+        lock = lock_for_reservation(db, reservation)
+    else:
         raise ValueError("蓝牙钥匙未生成，请确认订单已支付且门锁已配置")
-
-    lock = db.get(BleLock, ble_key.lock_id)
     if not lock or not lock.lock_id:
         raise ValueError("门店未配置门锁")
 
@@ -252,13 +255,14 @@ async def admin_remote_unlock(db: Session, reservation: Reservation) -> dict:
         result = await TTLockService.remote_unlock(str(lock.lock_id))
 
     log = DoorLog(
-        lock_id=ble_key.lock_id,
+        lock_id=lock.id,
         user_id=reservation.user_id,
         reservation_id=reservation.id,
         open_type=OpenType.remote,
         result=1,
     )
-    ble_key.used_at = datetime.now()
+    if ble_key:
+        ble_key.used_at = datetime.now()
     auto_checkin_reservation(db, reservation)
     db.add(log)
     return {"result": result, "lock_name": lock.lock_name}

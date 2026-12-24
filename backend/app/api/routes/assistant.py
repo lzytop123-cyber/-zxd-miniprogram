@@ -45,7 +45,7 @@ def intro(user: User = Depends(get_current_user)):
     name = user.nickname or "同学"
     return ResponseModel(
         data=AssistantIntro(
-            greeting=f"Hi {name}，我是知行岛学习助手小岛 🌱\n门店问题、学习规划、答疑都可以问我～",
+            greeting=f"Hi {name}，我是{settings.brand_name}学习助手{settings.assistant_name} 🌱\n门店问题、学习规划、答疑都可以问我～",
             suggestions=[
                 "天卡和次卡怎么计费？",
                 "帮我规划这一周的学习",

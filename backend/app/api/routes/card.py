@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.prod import block_mock_in_production
 from app.db.session import get_db
 from app.models import (
@@ -224,7 +225,7 @@ def purchase_card(
     db.add(order)
     db.flush()
 
-    description = f"知行岛{label}-{store.name}"
+    description = f"{settings.brand_name}{label}-{store.name}"
 
     if body.pay_type == PayType.balance:
         if user.balance < amount:

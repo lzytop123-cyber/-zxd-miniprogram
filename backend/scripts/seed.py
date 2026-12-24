@@ -1,7 +1,10 @@
 """Database seed script for development."""
 
+import hashlib
+import json
 from datetime import date, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select, text
 
@@ -10,6 +13,13 @@ from app.core.security import hash_password
 from app.db.session import Base, SessionLocal, engine
 from app.services.schema_migrate import run_schema_migrations
 from app.services.seat_setup import ensure_store_seats
+from app.services.store_seat_maps import (
+    UPLOADS_DIR,
+    get_draft_map,
+    get_published_map,
+    publish_draft_map,
+    save_draft_map,
+)
 from app.data.deal_templates import DEAL_MAPPING_TEMPLATES
 from app.models import (
     AdminUser,
@@ -23,9 +33,13 @@ from app.models import (
     RewardType,
     Seat,
     Store,
+    StoreSeatMap,
     User,
     Zone,
 )
+
+# 打包时放进来的客户座位图；没有这个目录就不建座位
+CLIENT_SEAT_MAP = Path(__file__).resolve().parent / "seat_map"
 
 
 # 云老板验券返回的 dealId → 期限卡权益（美团后台 ID 可能不同，以验券返回为准）
@@ -136,11 +150,98 @@ def _ensure_weekly_pricing(db, store: Store) -> bool:
     return True
 
 
+def _seed_client(db) -> None:
+    """其他客户的新库：只建管理员和一家停业的空门店，不带知行岛的地址、价格、座位、团购和门锁。"""
+    if not db.scalar(select(AdminUser).limit(1)):
+        db.add(
+            AdminUser(
+                username=settings.admin_username,
+                password_hash=hash_password(settings.admin_password),
+                name="系统管理员",
+            )
+        )
+    if not db.scalar(select(Store).limit(1)):
+        db.add(Store(name=settings.brand_full, status=0, seat_map_mode="image"))
+        db.flush()
+    _seed_client_seats(db)
+    _ensure_carousel_settings(db)
+
+
+def _seed_client_seats(db) -> None:
+    """按安装包里的座位图建区域和座位并发布。
+
+    店里已经有座位时不再新建；只有座位图还是安装包放进去的那张、座位位置也没改过，才换成新包里的图。
+    """
+    source = CLIENT_SEAT_MAP / "seat_map.json"
+    if not source.is_file():
+        return
+    data = json.loads(source.read_text(encoding="utf-8"))
+    store = db.scalar(select(Store).order_by(Store.id).limit(1))
+    spots = {
+        spot["code"]: {
+            "x_pct": round(spot["x"] / data["width"] * 100, 4),
+            "y_pct": round(spot["y"] / data["height"] * 100, 4),
+            "orient": spot.get("orient", "up"),
+        }
+        for zone in data["zones"]
+        for spot in zone["seats"]
+    }
+    floor = (CLIENT_SEAT_MAP / "floor.png").read_bytes()
+    path = f"/static/seat-maps/initial-{hashlib.sha256(floor).hexdigest()[:8]}.png"
+
+    if db.scalar(select(Seat).limit(1)) or db.scalar(select(StoreSeatMap).limit(1)):
+        published = get_published_map(db, store.id)
+        if not published or get_draft_map(db, store.id) or not published.image_path.startswith("/static/seat-maps/initial"):
+            return
+        codes = dict(db.execute(select(Seat.id, Seat.seat_code).where(Seat.store_id == store.id)).all())
+        place = lambda m: (round(float(m["x_pct"]), 2), round(float(m["y_pct"]), 2))  # noqa: E731
+        now = {codes.get(m["seat_id"]): place(m) for m in published.markers}
+        if now != {code: place(spot) for code, spot in spots.items()}:
+            return
+        markers = [{"seat_id": m["seat_id"], **spots[codes[m["seat_id"]]]} for m in published.markers]
+        if published.image_path == path and published.markers == markers:
+            return
+    else:
+        markers = []
+        for order, item in enumerate(data["zones"]):
+            zone = Zone(store_id=store.id, name=item["name"], type=item.get("type", "standard"), sort_order=order)
+            db.add(zone)
+            db.flush()
+            for spot in item["seats"]:
+                seat = Seat(
+                    store_id=store.id,
+                    zone_id=zone.id,
+                    seat_code=spot["code"],
+                    seat_type=spot.get("type", "standard"),
+                    status=1,
+                )
+                db.add(seat)
+                db.flush()
+                markers.append({"seat_id": seat.id, **spots[spot["code"]]})
+
+    image = UPLOADS_DIR / path.removeprefix("/static/")
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(floor)
+    save_draft_map(
+        db,
+        store.id,
+        image_path=path,
+        aspect_ratio=round(data["width"] / data["height"], 4),
+        markers=markers,
+    )
+    publish_draft_map(db, store.id)
+
+
 def seed():
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         run_schema_migrations(db)
+        if not settings.is_default_brand:
+            _seed_client(db)
+            db.commit()
+            print("Seed completed.")
+            return
         if not db.scalar(select(Store).limit(1)):
             store = Store(
                 name="知行岛·自习室",

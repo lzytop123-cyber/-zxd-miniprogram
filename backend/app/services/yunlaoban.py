@@ -19,6 +19,16 @@ def _use_mock() -> bool:
     return not settings.yunlaoban_client_id
 
 
+def _mock_allowed() -> bool:
+    """生产环境没配云老板凭证时必须拒绝，否则随便填一个券码就能领到真卡。"""
+    if not _use_mock():
+        return False
+    if settings.is_production:
+        logger.error("团购核销未配置凭证，已拒绝兑换")
+        raise ValueError("本店还没有开通团购核销，请联系店长")
+    return True
+
+
 def parse_voucher_expire_date(ticket_data: dict | None) -> date | None:
     """团购券自身有效期（须在此时前核销），来自云老板 ticketData.receiptEndDate 等。"""
     if not ticket_data:
@@ -127,9 +137,7 @@ class YunlaobanService:
 
     @staticmethod
     async def prepare(platform: int, code: str, shop_id: str | int | None = None) -> dict:
-        if _use_mock():
-            if settings.app_env == "production" and (settings.coupon_provider or "").lower() == "meituan":
-                logger.warning("COUPON_PROVIDER=meituan but Yunlaoban credentials missing; using mock prepare")
+        if _mock_allowed():
             return _mock_prepare(code, platform)
         resolved = resolve_yunlaoban_shop_id(str(shop_id) if shop_id is not None else None)
         async with httpx.AsyncClient(timeout=settings.yunlaoban_timeout_sec) as client:
@@ -142,7 +150,7 @@ class YunlaobanService:
         ticket_info: str,
         shop_id: str | int | None = None,
     ) -> str:
-        if _use_mock():
+        if _mock_allowed():
             return json.dumps({"mock": True, "code": code})
         resolved = resolve_yunlaoban_shop_id(str(shop_id) if shop_id is not None else None)
         async with httpx.AsyncClient(timeout=settings.yunlaoban_timeout_sec) as client:
@@ -157,7 +165,7 @@ class YunlaobanService:
         shop_id: str | int | None = None,
     ) -> tuple[dict, str]:
         """复用同一 HTTP 连接，减少 prepare + consume 两次往返的握手开销。"""
-        if _use_mock():
+        if _mock_allowed():
             prepared = _mock_prepare(code, platform)
             return prepared, json.dumps({"mock": True, "code": code})
         resolved = resolve_yunlaoban_shop_id(str(shop_id) if shop_id is not None else None)

@@ -19,7 +19,11 @@ from app.models import AssistantChatLog, AssistantUsageDaily, StudyStat, User
 
 logger = logging.getLogger(__name__)
 
-KNOWLEDGE_PATH = Path(__file__).resolve().parent.parent / "knowledge" / "zhixingdao_kb.md"
+KNOWLEDGE_PATH = (
+    Path(settings.knowledge_file)
+    if settings.knowledge_file
+    else Path(__file__).resolve().parent.parent / "knowledge" / "zhixingdao_kb.md"
+)
 KNOWLEDGE_ALLOWED_EXTENSIONS = {".md", ".markdown", ".txt", ".docx"}
 KNOWLEDGE_MAX_BYTES = 2_000_000
 CHAT_LOG_MAX_CHARS = 8000
@@ -179,7 +183,7 @@ def build_system_prompt(user_context: str, *, query: str = "") -> str:
             "应坦诚告知并建议「在小程序对应页面查看实际信息或联系店长」。"
         )
 
-    return f"""你是「知行岛自习室」的 AI 学习助手，名字叫小岛。你的职责：
+    return f"""你是「{settings.brand_full}」的 AI 学习助手，名字叫{settings.assistant_name}。你的职责：
 1. 解答门店相关问题（价格、营业时间、预约、入座、团购核销、会员积分等）；
 2. 结合用户的学习数据，给出专注、时间管理、复习规划等学习建议；
 3. 回答通用学习/答疑问题。

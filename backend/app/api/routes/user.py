@@ -34,7 +34,7 @@ from app.services.points import apply_invite_code, ensure_invite_code
 router = APIRouter(prefix="/user", tags=["用户"])
 logger = logging.getLogger(__name__)
 
-DEFAULT_NICKNAME = "知行岛学员"
+DEFAULT_NICKNAME = settings.default_nickname
 AVATAR_DIR = Path(__file__).resolve().parents[3] / "uploads" / "avatars"
 FACE_DIR = Path(__file__).resolve().parents[3] / "uploads" / "faces"
 
