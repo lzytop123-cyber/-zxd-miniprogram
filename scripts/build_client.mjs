@@ -114,8 +114,12 @@ function swap(file, text, pairs) {
   }, text)
 }
 
-/** 座位块原来是固定宽度，“17-18”这样的编号放不下，客户版按编号长短加宽。 */
-const WIDE_SEAT = `
+/**
+ * 座位块原来是固定宽度，“17-18”这样的编号放不下，客户版按内容加宽。
+ * 双人位（seat_type 为 double）在同一个座位块里写上“2个座位”，整条都能点。
+ */
+const DOUBLE_SEAT = {
+  'components/floor-plan-map/index.wxss': (file, text) => `${text}
 .floor--image:not(.floor--drawn) .seat-chip {
   width: auto;
   min-width: 34rpx;
@@ -125,7 +129,20 @@ const WIDE_SEAT = `
 .floor--image:not(.floor--drawn) .seat-chip-label {
   white-space: nowrap;
 }
-`
+
+.floor--image:not(.floor--drawn) .seat-chip-note {
+  margin-left: 8rpx;
+  font-weight: 500;
+}
+`,
+  'components/floor-plan-map/index.wxml': (file, text) => {
+    const end = '">{{seat.map_label}}</text>\n'
+    return swap(file, text, [[end, `${end}                <text wx:if="{{seat.seat_type === 'double'}}" class="seat-chip-label seat-chip-note">2个座位</text>\n`]])
+  },
+  'utils/seat-map-image.js': (file, text) => swap(file, text, [
+    ["      has_outlet: seat.has_outlet,\n", "      has_outlet: seat.has_outlet,\n      seat_type: seat.seat_type,\n"],
+  ]),
+}
 
 /** 网关开门（客户的小程序不能用通通锁插件）：去掉插件和蓝牙，开门按钮改为请求后端远程开门。 */
 const REMOTE_DOOR = {
@@ -200,7 +217,8 @@ export function buildMiniprogram(c, out) {
       continue
     }
     let text = rebrand(raw.toString('utf8'), c)
-    if (file === 'miniprogram/components/floor-plan-map/index.wxss') text += WIDE_SEAT
+    const name = path.posix.relative('miniprogram', file)
+    if (DOUBLE_SEAT[name]) text = DOUBLE_SEAT[name](file, text)
     if (file === 'miniprogram/utils/share.js') {
       const line = "const SHARE_IMAGE = '/assets/share-cover.jpg'"
       if (!text.includes(line)) throw new Error('utils/share.js 的分享图写法变了，请更新打包工具')
@@ -216,7 +234,6 @@ export function buildMiniprogram(c, out) {
       text = text.replace(mark, `<view class="login-logo" style="text-align:center">${[...c.brandName][0]}</view>`)
     }
     if (c.door === 'gateway') {
-      const name = path.posix.relative('miniprogram', file)
       if (REMOTE_DOOR[name]) text = REMOTE_DOOR[name](file, text)
       if (/requirePlugin\(|ttlock-plugin|openBluetoothAdapter/.test(text) || (/\.(wxml|json)$/.test(file) && text.includes('蓝牙'))) {
         throw new Error(`${file} 里还有蓝牙开门的内容，请更新打包工具`)

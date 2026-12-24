@@ -25,7 +25,6 @@ test('客户小程序用自己的 AppID、域名和店名，不带知行岛的�
   assert.equal(JSON.parse(read('project.config.json')).appid, c.appId)
   assert.equal(JSON.parse(read('app.json')).window.navigationBarTitleText, c.fullName)
   assert.match(read('config.js'), /https:\/\/chenguang\.example\.com\/api/)
-  assert.match(read('components/floor-plan-map/index.wxss'), /white-space: nowrap;\n}\n$/) // 放得下“17-18”
   assert.match(read('utils/agreements.js'), /某某区晨光自习室（个体工商户）/)
   assert.ok(!fs.existsSync(path.join(out, 'assets/share-cover.jpg')))
 })
@@ -158,4 +157,18 @@ test('客户用 islandspace.top 的子域名时，域名只替换一次', () => 
   const config = fs.readFileSync(path.join(out, 'config.js'), 'utf8')
   assert.match(config, /https:\/\/client\.islandspace\.top\/api/)
   assert.doesNotMatch(config, /client\.client|\/\/islandspace/)
+})
+
+test('客户的双人位在同一个座位块里写上“2个座位”，单人位不写', () => {
+  const out = temp()
+  buildMiniprogram(loadClient(example), out)
+  const read = (f) => fs.readFileSync(path.join(out, f), 'utf8')
+  const module = { exports: {} }
+  vm.runInNewContext(read('utils/seat-map-image.js'), { module })
+  const seats = [{ id: 1, seat_code: '1', seat_type: 'standard' }, { id: 2, seat_code: '17-18', seat_type: 'double' }]
+  const markers = module.exports.buildImageMarkers(seats.map((s) => ({ seat_id: s.id, x_pct: 1, y_pct: 1 })), seats)
+  assert.deepEqual(Array.from(markers, (m) => m.seat_type), ['standard', 'double'])
+  const chip = read('components/floor-plan-map/index.wxml').match(/<view class="seat-chip [\s\S]*?<\/view>/)[0]
+  assert.match(chip, /wx:if="{{seat\.seat_type === 'double'}}"[^>]*>2个座位</)
+  assert.match(read('components/floor-plan-map/index.wxss'), /white-space: nowrap/)
 })
